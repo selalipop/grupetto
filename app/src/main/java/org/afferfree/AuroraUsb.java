@@ -188,7 +188,7 @@ public final class AuroraUsb {
             // Keep working stock readers on their original path.
             int installed = version();
             if (installed != 0 && installed != STOCK) {
-                result = "Tread+ USB unavailable on this Affernet installation";
+                result = "Tread+ USB unavailable with this stock service";
                 return null;
             }
             session = new Session(new LocalServerSocket(OWNER));
@@ -200,7 +200,7 @@ public final class AuroraUsb {
             verify(manager, device);
             UsbPort.checkAurora(device);
             releaseStock(session, manager, device);
-            result = session.restore ? "Affernet stop requested · claiming Tread+ USB" : "Claiming Tread+ USB";
+            result = session.restore ? "Stock service stop requested · claiming Tread+ USB" : "Claiming Tread+ USB";
             for (int attempt = 0; ; attempt++) {
                 verify(manager, device);
                 try {
@@ -208,7 +208,7 @@ public final class AuroraUsb {
                     break;
                 } catch (UsbPort.Busy busy) {
                     if (!session.restore) throw busy;
-                    if (attempt == 2) throw new IOException("Tread+ USB still busy after Affernet stop request");
+                    if (attempt == 2) throw new IOException("Tread+ USB still busy · exclusive access unavailable");
                     Thread.sleep(250);
                 }
             }
@@ -294,7 +294,7 @@ public final class AuroraUsb {
 
         private void restoreFailed() {
             String reason = result;
-            result = (reason == null ? "" : reason + " · ") + "Reopen Peloton to restore Affernet";
+            result = (reason == null ? "" : reason + " · ") + "Reopen Peloton to restore the stock service";
         }
     }
 }
