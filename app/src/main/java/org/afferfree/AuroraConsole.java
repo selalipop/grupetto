@@ -53,7 +53,7 @@ final class AuroraConsole {
         return (s.key() == 1 || s.key() == 255) && s.stop() == 0 && c.manual() == 0
                 && (s.present() == 0 || s.present() == 255) && s.warning() == 0 && s.faults() == 0
                 && (s.watchdog() == 1 || s.watchdog() == 255) && c.watchdogDisabled() == 0
-                && c.personTimeout() > 0 && c.personTimeout() <= 16 && c.countdown() == 0
+                && c.personTimeout() > 0 && c.personTimeout() <= 16 && c.countdown() <= c.countdownLimit()
                 && c.speedStep() == 1 && c.gradeStep() == 5 && r.maxSpeed() > 0 && r.maxSpeed() <= 125
                 && c.minSpeed() >= 0 && c.minSpeed() < r.maxSpeed() && r.maxGrade() > 0 && r.maxGrade() <= 150
                 && c.minGrade() >= 0 && c.minGrade() < r.maxGrade()
@@ -67,6 +67,7 @@ final class AuroraConsole {
 
     static boolean running(Reading r) {
         return normal(r) && (r.status().state() == 5 || r.status().state() == 6)
+                && r.controls().countdown() == 0
                 && r.status().watchdog() == 1 && r.status().rpm() > 0 && r.status().present() == 255
                 && r.speed() > 0 && r.speed() >= r.controls().minSpeed() && r.speed() <= r.maxSpeed()
                 && r.targetSpeed() > 0 && r.targetSpeed() >= r.controls().minSpeed() && r.targetSpeed() <= r.maxSpeed();
@@ -105,13 +106,15 @@ final class AuroraConsole {
     }
 
     synchronized Offer offer() {
-        return unlocked() && steps != null && requested == null ? (offered = steps.offer()) : null;
+        return unlocked() && steps != null && requested == null && clock.now() - stableAt >= 600
+                ? (offered = steps.offer()) : null;
     }
 
     synchronized boolean request(Offer offer, Step step) {
-        if (!unlocked() || steps == null || step == null || offer == null || offer != offered
-                || requested != null || !offer.position().allows(step)) return false;
-        requestedAt = clock.now();
+        long now = clock.now();
+        if (!unlocked() || steps == null || offer != offered || requested != null
+                || !steps.canApply(offer, step, now)) return false;
+        requestedAt = now;
         requested = step;
         return true;
     }
@@ -215,7 +218,8 @@ final class AuroraConsole {
             opened(now);
         }
         if (phase == Phase.OPEN) {
-            if (lock != 1 || !normal(r)) {
+            if (lock != 1 || !normal(r) || (steps != null && r.speed() > 0
+                    && (r.status().present() != 255 || r.status().rpm() == 0))) {
                 secure();
             } else if (running(r)) {
                 activeAt = now;
@@ -249,7 +253,8 @@ final class AuroraConsole {
                 }
                 if (!visible || now - activeAt >= IDLE_MS) secure();
             } else {
-                // Physical starts and stops can cross a few packets before speed and RPM agree.
+                // During a physical countdown or ramp, discard the offer and require a new
+                // steady run. Neither PIN entry nor any speed or incline step is allowed here.
                 cancel();
                 if (steps != null) {
                     if (steps.pending()) secure();

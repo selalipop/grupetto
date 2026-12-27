@@ -247,6 +247,44 @@ public class AuroraConsoleTest {
         assertFalse(new Rig().run().console.request(offer, Step.LOWER));
     }
 
+    @Test public void physicalCountdownCannotIssueStepsOrUnlockButCanLeadToAStableRun() throws Exception {
+        Rig r = new Rig().word(160, 3).open();
+        r.word(172, 30);
+        for (int i = 3; i > 0; i--) {
+            assertNull(r.word(162, i).tick());
+            assertNull(r.console.offer());
+            assertNull(r.console.challenge());
+        }
+        r.word(162, 0).put(1, 5).put(61, 255).word(192, 400).word(174, 30);
+        for (int i = 0; i < 10; i++) onlyKeepAlive(r.tick());
+        assertNotNull(r.console.offer());
+        r.ask(Step.HIGHER);
+        assertNull(r.word(162, 4).tick());
+        assertFalse(r.console.unlocked());
+    }
+
+    @Test public void expiredConfirmationIsRejectedBeforeTheUiReportsSubmission() throws Exception {
+        Rig r = new Rig().run();
+        Offer expired = r.console.offer();
+        assertNotNull(expired);
+        for (int i = 0; i < 25; i++) onlyKeepAlive(r.tick());
+        assertFalse(r.console.request(expired, Step.FASTER));
+        onlyKeepAlive(r.tick());
+        assertNotNull(r.console.offer());
+        onlyKeepAlive(r.word(176, 4).tick());
+        assertNull(r.console.offer());
+    }
+
+    @Test public void runnerLossCancelsControlEvenIfPresenceReturns() throws Exception {
+        Rig r = new Rig().run();
+        r.ask(Step.HIGHER);
+        assertNull(r.put(61, 0).tick());
+        assertFalse(r.console.unlocked());
+        r.put(61, 255);
+        for (int i = 0; i < 12; i++) assertNull(r.tick());
+        assertNull(r.console.offer());
+    }
+
     @Test public void losingTheKeyWaitsForStoppedReadbackBeforeRelocking() throws Exception {
         Rig r = new Rig().run();
         r.put(57, 0).put(1, 8);

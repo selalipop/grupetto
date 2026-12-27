@@ -50,7 +50,9 @@ Use the physical stop for emergencies. Hardware validation is pending.
 
 On a supported direct connection, **Tread+ PIN and controls** manages a
 four-digit PIN for this app on this tablet. AfferFree and Grupetto have
-separate PINs. Choose a PIN distinct from Peloton's. The app stores a
+separate PINs. With an installed AfferFree USB owner, **Open AfferFree for
+PIN and controls** opens its dashboard. No credential or request crosses
+between apps. Choose a PIN distinct from Peloton's. The app stores a
 verifier outside Android backups and keeps its key in Android Keystore.
 Changing the PIN requires the current one. Repeated failures delay further
 attempts. Keep the PIN private and out of reports.

@@ -103,9 +103,12 @@ class BikeDiscoveryPanelTest {
             auroraUsbStatus = "Hardware locked") }
         compose.onNodeWithText("Adjust speed or incline").assertDoesNotExist()
         compose.onNodeWithText("Tread+ PIN and controls").assertIsDisplayed()
+        compose.onNodeWithText("Open AfferFree for PIN and controls").assertDoesNotExist()
         compose.runOnIdle { status.value = status.value.copy(provider = EquipmentProvider.Installed) }
         compose.onNodeWithText("Tread+ PIN and controls").assertDoesNotExist()
+        compose.onNodeWithText("Open AfferFree for PIN and controls").assertIsDisplayed()
         compose.runOnIdle { status.value = EquipmentStatus.TreadPlus }
+        compose.onNodeWithText("Open AfferFree for PIN and controls").assertDoesNotExist()
         compose.onNodeWithText("Adjust speed or incline").assertDoesNotExist()
         assertEquals(0, scans)
         assertEquals(0, usb)

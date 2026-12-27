@@ -573,6 +573,7 @@ class EquipmentFallbackTest {
             sensor.speed.first { it == 2.6f }
             assertEquals("Via installed AfferFree", sensor.auroraSnapshot()?.usb)
             assertEquals(EquipmentProvider.Installed, sensor.status.value.provider)
+            assertEquals("Hardware unlocked · AfferFree owns USB", sensor.status.value.auroraUsbStatus)
             assertFalse(sensor.status.value.localAuroraSteps)
             assertEquals(0, usb.opens)
             listener.onMetrics(usbBundle(6, SystemClock.elapsedRealtime()).apply { putLong(AfferFree.SEQUENCE, 7) })

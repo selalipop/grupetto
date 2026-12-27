@@ -734,10 +734,15 @@ internal class EquipmentSensorInterface(
                             select(provider, sensor, write.takeIf { readerMachine == Machine.PLUS }, " · $source",
                                 calibration = canCalibrate)
                         }
-                        if (provider == EquipmentProvider.BuiltIn && event.aurora?.usb() != null) {
-                            val result = aurora?.usb?.result
+                        event.aurora?.usb()?.let { status ->
+                            val installedOwner = provider == EquipmentProvider.Installed
+                            val result = if (installedOwner) when (status.watchdog()) {
+                                255 -> "Hardware locked · AfferFree owns USB"
+                                1 -> "Hardware unlocked · AfferFree owns USB"
+                                else -> "Hardware lock unknown · AfferFree owns USB"
+                            } else aurora?.usb?.result
                             val current = mutableStatus.value
-                            val controls = AuroraAdjustments.usbSupported()
+                            val controls = provider == EquipmentProvider.BuiltIn && AuroraAdjustments.usbSupported()
                             if (result != current.auroraUsbStatus || current.localAuroraSteps != controls) {
                                 mutableStatus.value = current.copy(auroraUsbStatus = result, localAuroraSteps = controls)
                             }

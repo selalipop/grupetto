@@ -29,7 +29,7 @@ public final class AuroraStream {
 
     // These controls belong to the live USB owner. They are never reconstructed from a client bundle.
     public record Controls(int minSpeed, int speedStep, int minGrade, int gradeStep,
-                           int personTimeout, int countdown, int manual, int watchdogDisabled,
+                           int personTimeout, int countdown, int countdownLimit, int manual, int watchdogDisabled,
                            int speedKnob, int gradeKnob, int switches) {}
 
     public record Reading(Status status, long controllerTime, long receivedMs,
@@ -66,7 +66,7 @@ public final class AuroraStream {
             throw new IOException("Unrecognized Tread+ USB status or limits");
         }
         Controls controls = new Controls(word(p, 180), word(p, 182), word(p, 202), word(p, 204),
-                word(p, 164), word(p, 162), p[59] & 255, p[216] & 255, word(p, 176), word(p, 198),
+                word(p, 164), word(p, 162), word(p, 160), p[59] & 255, p[216] & 255, word(p, 176), word(p, 198),
                 (word(p, 219) << 16) | word(p, 221));
         return new Reading(status, time, now, maxSpeed, maxGrade, speed, grade, targetSpeed, targetGrade, controls);
     }

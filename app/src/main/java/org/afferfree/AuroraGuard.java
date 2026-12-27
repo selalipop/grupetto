@@ -183,11 +183,15 @@ final class AuroraGuard implements ControllerCallback.Interlocks {
         return latestOffer;
     }
 
+    synchronized boolean canApply(Offer offer, Step step, long now) {
+        return offer != null && step != null && ready(now) && offer == latestOffer
+                && position.equals(offer.position) && now >= offer.opened && now - offer.opened < CONFIRM_LIMIT
+                && position.allows(step);
+    }
+
     synchronized boolean apply(Offer offer, Step step) {
         long now = clock.elapsedMs();
-        if (offer == null || step == null || !ready(now) || offer != latestOffer
-                || !position.equals(offer.position) || now < offer.opened || now - offer.opened >= CONFIRM_LIMIT
-                || !position.allows(step)) return false;
+        if (!canApply(offer, step, now)) return false;
         int target = position.target(step);
         priorSpeed = position.speed();
         priorGrade = position.grade();

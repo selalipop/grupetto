@@ -1,7 +1,9 @@
 package com.spop.poverlay.sensor.discovery
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.os.Build
+import android.widget.Toast
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,6 +32,7 @@ import com.spop.poverlay.ui.theme.greyscale
 import org.afferfree.AuroraAdjustments
 import org.afferfree.ControllerProbe
 import org.afferfree.Machine
+import org.afferfree.client.AfferFree
 
 private val secondary = Color(0xFFBAC6D3)
 private val connected = Color(0xFF6EE7B7)
@@ -57,7 +60,25 @@ internal fun BikeDiscoveryPanel(
                     } else if (status?.connected == true) {
                         Text("* Speed in mph is provisional. Check the console units. Power is estimated.")
                         status?.auroraUsbStatus?.let { Text(it) }
-                        if (status?.provider == EquipmentProvider.BuiltIn && status?.auroraUsbStatus != null
+                        if (status?.provider == EquipmentProvider.Installed && status?.auroraUsbStatus != null) {
+                            val context = LocalContext.current
+                            OutlinedButton({
+                                // Open the owning app's launcher. Never send an action, PIN or target over Binder.
+                                val launched = try {
+                                    val pkg = requireNotNull(AfferFree.intent().`package`)
+                                    val launch = context.packageManager.getLaunchIntentForPackage(pkg)
+                                    if (launch != null) context.startActivity(launch)
+                                    launch != null
+                                } catch (_: ActivityNotFoundException) {
+                                    false
+                                } catch (_: SecurityException) {
+                                    false
+                                }
+                                if (!launched) Toast.makeText(context, "Open AfferFree on the tablet.", Toast.LENGTH_LONG).show()
+                            }, actionSize, enabled = enabled) {
+                                Text("Open AfferFree for PIN and controls")
+                            }
+                        } else if (status?.provider == EquipmentProvider.BuiltIn && status?.auroraUsbStatus != null
                             && status?.localAuroraSteps == true) {
                             val screen = LocalContext.current as? Activity
                             if (screen != null) OutlinedButton({ AuroraAdjustments.showUsb(screen) }, actionSize, enabled = enabled) {
