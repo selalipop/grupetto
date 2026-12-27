@@ -134,7 +134,6 @@ fun Overlay(
         com.spop.poverlay.OverlayItem.Incline in overlayItems
     val showSpeed = com.spop.poverlay.OverlayItem.Speed in overlayItems
     val showHeartRate = com.spop.poverlay.OverlayItem.HeartRate in overlayItems
-    val showCalories = com.spop.poverlay.OverlayItem.Calories in overlayItems
     val showChart = com.spop.poverlay.OverlayItem.Chart in overlayItems
     // Collected only by the chip itself, and only when switched on: temperature changes don't recompose the overlay.
     val flywheelLabel = sensorViewModel.flywheelLabel
@@ -146,7 +145,10 @@ fun Overlay(
     val speed by sensorViewModel.speedValue.collectAsState(initial = SensorValuePlaceholderText)
     val speedLabel by sensorViewModel.speedLabel.collectAsState(initial = "")
     val incline by sensorViewModel.inclineValue.collectAsState(initial = SensorValuePlaceholderText)
-    val calories by sensorViewModel.caloriesValue.collectAsStateWithLifecycle(initialValue = SensorValuePlaceholderText)
+    // Share one cycling estimate across layouts. Only the visible readout reads its value.
+    val calories = sensorViewModel.caloriesValue
+        .takeIf { !isTread && com.spop.poverlay.OverlayItem.Calories in overlayItems }
+        ?.collectAsStateWithLifecycle()
     val liveBpm = HeartRateManager.heartRate.collectAsStateWithLifecycle()
     val heartRate = if (showHeartRate) liveBpm.value else null
     val heartRateZones by HeartRateManager.heartRateZones.collectAsStateWithLifecycle(initialValue = null)
@@ -262,6 +264,7 @@ fun Overlay(
             resistanceLabel = resistance,
             inclineLabel = incline,
             heartRateLabel = heartRate?.toString() ?: SensorValuePlaceholderText,
+            caloriesLabel = calories,
             showPowerField = showPowerCard,
             showCadenceField = showCadenceCard,
             showResistanceField = showResistanceCard,
@@ -349,7 +352,6 @@ fun Overlay(
                         shrinkChart = shrinkChart,
                         onShrinkChartToggled = { shrinkChart = !shrinkChart },
                         showSpeedCard = showSpeed,
-                        showCaloriesCard = showCalories,
                         showChart = showChart
                     )
                     if (expandedFtpWatts != null) {
@@ -419,7 +421,6 @@ fun Overlay(
                 showInclineField = showInclineCard,
                 showSpeedField = showSpeed,
                 showHeartRateField = showHeartRate,
-                showCaloriesField = showCalories,
                 flywheelLabel = flywheelLabel,
                 statusChip = chip,
                 emulationLabel = sensorViewModel.emulatedModel,

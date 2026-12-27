@@ -22,6 +22,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,7 +44,7 @@ import com.spop.poverlay.overlay.OverlayCornerRadius
  *
  * The overlay docked against the left or right edge: the same numbers as the bar, stacked.
  * The chart is left out (no room in a column). Same background and the same fade when
- * minimized as the bar. Expanded shows units and calories; minimized shows numbers only.
+ * minimized as the bar. Minimizing hides the units and keeps the selected readings.
  */
 @Composable
 fun OverlaySideContent(
@@ -63,14 +64,13 @@ fun OverlaySideContent(
     speedUnit: String,
     heartRateLabel: String,
     heartRateColor: Color,
-    caloriesLabel: String,
+    caloriesLabel: State<String>?,
     showPowerField: Boolean,
     showCadenceField: Boolean,
     showResistanceField: Boolean,
     showInclineField: Boolean,
     showSpeedField: Boolean,
     showHeartRateField: Boolean,
-    showCaloriesField: Boolean,
     flywheelLabel: kotlinx.coroutines.flow.Flow<String?>?,
     emulationLabel: String?,
     rampLabel: String? = null,
@@ -146,9 +146,8 @@ fun OverlaySideContent(
             iconDrawable = R.drawable.ic_speed, large = showUnits)
         if (showHeartRateField) SideField(value = heartRateLabel, unit = if (showUnits) "bpm" else null,
             iconDrawable = R.drawable.ic_hrm, large = showUnits, textColor = heartRateColor)
-        // Not on a Tread: the calorie estimate is a cycling one, and the bar leaves it out there too.
-        if (!isTread && showCaloriesField && showUnits) SideField(value = caloriesLabel, unit = "kcal",
-            iconDrawable = R.drawable.ic_calories, large = true)
+        if (caloriesLabel != null) SideField(value = caloriesLabel.value, unit = if (showUnits) "kcal" else null,
+            iconDrawable = R.drawable.ic_calories, large = showUnits)
         if (rampLabel != null) {
             // Tap to step the ERG ramp speed mid-ride, as on the bar.
             val rampTap by androidx.compose.runtime.rememberUpdatedState(onRampTap)

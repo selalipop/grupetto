@@ -41,7 +41,7 @@ fun OverlayMainContent(
         heartRate: String,
         heartRateColor: Color,
         heartRateZoneBands: List<ZoneBand>?,
-        calories: String,
+        calories: State<String>?,
         pauseChart: Boolean,
         maxPower: String,
         maxCadence: String,
@@ -73,7 +73,6 @@ fun OverlayMainContent(
         // Settings › Show on the overlay: off hides the card (power, cadence, resistance, incline and
         // heart rate come in already combined with what the machine has).
         showSpeedCard: Boolean = true,
-        showCaloriesCard: Boolean = true,
         showChart: Boolean = true,
         powerComparison: String? = null,
         powerSourceLabel: String = if (powerComparison != null) "External" else "Power"
@@ -242,9 +241,9 @@ fun OverlayMainContent(
     }
 
     val caloriesCard = @Composable {
-        StatCard(
+        if (calories != null) StatCard(
                 "Calories",
-                calories,
+                calories.value,
                 color = MetricCalorieColor,
                 unit = "kcal",
                 maxValue = "",
@@ -286,7 +285,7 @@ fun OverlayMainContent(
             if (showHeartRateCard) {
                 heartRateCard()
             }
-            if (showCaloriesCard) caloriesCard()
+            caloriesCard()
         }
     }
 }

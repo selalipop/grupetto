@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +54,7 @@ fun OverlayMinimizedContent(
     resistanceLabel: String,
     inclineLabel: String,
     heartRateLabel: String,
+    caloriesLabel: State<String>?,
     showPowerField: Boolean,
     showCadenceField: Boolean,
     showResistanceField: Boolean,
@@ -213,6 +215,14 @@ fun OverlayMinimizedContent(
                     timerLabel = heartRateLabel,
                     iconDrawable = R.drawable.ic_hrm,
                     textColor = heartRateColor
+                )
+            }
+            if (caloriesLabel != null) {
+                Spacer(modifier = Modifier.width(4.dp))
+                OverlayTimerField(
+                    modifier = Modifier.width(68.dp), // Leave room for four digits beside the icon.
+                    timerLabel = caloriesLabel.value,
+                    iconDrawable = R.drawable.ic_calories
                 )
             }
         }
