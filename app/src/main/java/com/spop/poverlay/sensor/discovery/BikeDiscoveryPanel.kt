@@ -1,6 +1,5 @@
 package com.spop.poverlay.sensor.discovery
 
-import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.os.Build
 import android.widget.Toast
@@ -29,7 +28,6 @@ import com.spop.poverlay.sensor.interfaces.EquipmentProvider
 import com.spop.poverlay.sensor.interfaces.EquipmentStatus
 import com.spop.poverlay.ui.components.SensorPickerScanEffect
 import com.spop.poverlay.ui.theme.greyscale
-import org.afferfree.AuroraAdjustments
 import org.afferfree.ControllerProbe
 import org.afferfree.Machine
 import org.afferfree.client.AfferFree
@@ -78,17 +76,11 @@ internal fun BikeDiscoveryPanel(
                             }, actionSize, enabled = enabled) {
                                 Text("Open AfferFree for PIN and controls")
                             }
-                        } else if (status?.provider == EquipmentProvider.BuiltIn && status?.auroraUsbStatus != null
-                            && status?.localAuroraSteps == true) {
-                            val screen = LocalContext.current as? Activity
-                            if (screen != null) OutlinedButton({ AuroraAdjustments.showUsb(screen) }, actionSize, enabled = enabled) {
-                                Text("Tread+ PIN and controls")
+                        } else if (status?.localAuroraSteps == true) {
+                            if (status?.provider == EquipmentProvider.BuiltIn) {
+                                Text("The PIN pad opens with the belt stopped and the key inserted. To set or change your PIN, use Tread+ PIN and controls.")
                             }
-                        } else if (status?.provider == EquipmentProvider.Affernet && status?.localAuroraSteps == true) {
-                            val screen = LocalContext.current as? Activity
-                            if (screen != null) OutlinedButton({ AuroraAdjustments.show(screen) }, actionSize, enabled = enabled) {
-                                Text("Adjust speed or incline")
-                            }
+                            Text("Each step requires an unlocked, steady belt, the safety key and a runner.")
                         }
                     }
                     Text("Keep the belt stopped during setup. The first USB takeover can request a stop. Generate Report includes raw readings.")

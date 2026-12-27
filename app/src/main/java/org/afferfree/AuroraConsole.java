@@ -28,7 +28,7 @@ final class AuroraConsole {
     private long stableAt, sentAt, activeAt, beatAt;
     private Object challenge;
     private long challengeAt, requestedAt;
-    private boolean verified;
+    private boolean verified, prompted;
     private AuroraGuard steps;
     private Offer offered;
     private Step requested;
@@ -89,6 +89,20 @@ final class AuroraConsole {
         return supported() && phase == Phase.OPEN && last.status().watchdog() == 1;
     }
 
+    // A cancelled keypad stays dismissed for this foreground lock cycle. Manual entry remains available.
+    synchronized boolean takePrompt() {
+        if (prompted || verified || !canEnroll()) return false;
+        prompted = true;
+        return true;
+    }
+
+    synchronized AuroraAdjustments.Controls controls() {
+        if (!supported()) return null;
+        if (canEnroll() && !verified) return AuroraAdjustments.Controls.PIN;
+        return AuroraAdjustments.Controls.forPosition(unlocked() && steps != null && requested == null
+                && clock.now() - stableAt >= 600 ? steps.available() : null);
+    }
+
     // The ticket is tied to this uninterrupted stationary state and expires while the PIN UI is open.
     synchronized Object challenge() {
         if (!canEnroll() || verified) return null;
@@ -144,6 +158,7 @@ final class AuroraConsole {
     synchronized void foreground(boolean shown) {
         visible = shown;
         if (!shown) {
+            prompted = false;
             cancel();
             if (last != null && (phase == Phase.UNLOCKING || still(last))) secure();
         }
@@ -167,6 +182,7 @@ final class AuroraConsole {
 
     private void opened(long now) {
         phase = Phase.OPEN;
+        prompted = false;
         beatAt = activeAt = now;
     }
 

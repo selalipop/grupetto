@@ -87,10 +87,17 @@ internal data class EquipmentStatus(
     val standalonePermissionDenied: Boolean = false,
     val terminalError: Boolean = false,
     val controller: Machine? = null,
-    val treadMetrics: Boolean = false, val localAuroraSteps: Boolean = false,
+    val treadMetrics: Boolean = false,
     val auroraUsbStatus: String? = null,
+    val auroraControls: AuroraAdjustments.Controls? = null,
 ) {
     val needsBikePlusUsb get() = provider == EquipmentProvider.BuiltIn && usbPermissionFor == Machine.PLUS
+    val localAuroraSteps get() = connected && controller == Machine.AURORA && !treadMetrics &&
+        auroraControls != null && when (provider) {
+            EquipmentProvider.BuiltIn -> auroraUsbStatus != null
+            EquipmentProvider.Affernet -> auroraUsbStatus == null
+            else -> false
+        }
 
     companion object {
         fun diagnostics(machine: Machine) = EquipmentStatus(
@@ -734,17 +741,25 @@ internal class EquipmentSensorInterface(
                             select(provider, sensor, write.takeIf { readerMachine == Machine.PLUS }, " · $source",
                                 calibration = canCalibrate)
                         }
-                        event.aurora?.usb()?.let { status ->
-                            val installedOwner = provider == EquipmentProvider.Installed
-                            val result = if (installedOwner) when (status.watchdog()) {
-                                255 -> "Hardware locked · AfferFree owns USB"
-                                1 -> "Hardware unlocked · AfferFree owns USB"
-                                else -> "Hardware lock unknown · AfferFree owns USB"
-                            } else aurora?.usb?.result
+                        event.aurora?.let { sample ->
+                            val usb = sample.usb()
+                            val result = when {
+                                usb == null -> null
+                                provider == EquipmentProvider.Installed -> when (usb.watchdog()) {
+                                    255 -> "Hardware locked · AfferFree owns USB"
+                                    1 -> "Hardware unlocked · AfferFree owns USB"
+                                    else -> "Hardware lock unknown · AfferFree owns USB"
+                                }
+                                else -> aurora?.usb?.result
+                            }
+                            val controls = when {
+                                provider == EquipmentProvider.BuiltIn && usb != null -> AuroraAdjustments.controls(true)
+                                provider == EquipmentProvider.Affernet && usb == null -> AuroraAdjustments.controls(false)
+                                else -> null
+                            }
                             val current = mutableStatus.value
-                            val controls = provider == EquipmentProvider.BuiltIn && AuroraAdjustments.usbSupported()
-                            if (result != current.auroraUsbStatus || current.localAuroraSteps != controls) {
-                                mutableStatus.value = current.copy(auroraUsbStatus = result, localAuroraSteps = controls)
+                            if (result != current.auroraUsbStatus || controls != current.auroraControls) {
+                                mutableStatus.value = current.copy(auroraUsbStatus = result, auroraControls = controls)
                             }
                         }
                         if (readerMachine == Machine.PLUS) {
@@ -771,8 +786,7 @@ internal class EquipmentSensorInterface(
             if (provider == EquipmentProvider.Metrics) metricsResult = "Live"
             mutableStatus.value = EquipmentStatus("${provider.label} connected$detail", connected = true,
                 provider = provider, calibrationAvailable = calibration, profile = profile, controller = controller,
-                treadMetrics = currentTreadMetrics.value != null,
-                localAuroraSteps = liveAurora && provider == EquipmentProvider.Affernet && AuroraAdjustments.supported())
+                treadMetrics = currentTreadMetrics.value != null)
             output.send(sensor)
         }
 

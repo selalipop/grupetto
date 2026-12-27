@@ -57,8 +57,11 @@ verifier outside Android backups and keeps its key in Android Keystore.
 Changing the PIN requires the current one. Repeated failures delay further
 attempts. Keep the PIN private and out of reports.
 
-* Setup requires a stationary belt, settled incline and safety key. Saving
-  a PIN leaves the hardware lock unchanged.
+* With the belt stopped, incline settled and safety key inserted, the
+  keypad opens on the ride console for setup or entry. Cancel to keep
+  viewing readings. Reopen **Tread+ PIN and controls** to try again, or
+  select **Change local PIN** while locked. Saving a PIN leaves the
+  hardware lock unchanged. Unlocking requires a separate PIN entry.
 * **Enter PIN to unlock** checks fresh controller status again before the
   request. The app waits for the controller to report an unlocked state.
   An open hardware lock alone never authorizes adjustments.
@@ -68,8 +71,9 @@ attempts. Keep the PIN private and out of reports.
   an unlock. **Lock Tread+** requests a lock at rest. The app also requests
   a lock after 45 seconds at rest or when hidden at rest. Check the hardware
   result on the console. The app cannot confirm a lock after disconnection.
-* During an existing steady run, **Adjust speed or incline** offers a
-  0.1 mph or 0.5 percentage point step. Confirm the displayed target within
+* During an existing steady run, use **−0.1** or **+0.1** under speed
+  for a 0.1 mph step, or **−0.5** or **+0.5** under incline for a
+  0.5 percentage point step. Confirm the displayed target within
   five seconds. The next fresh packet must still show a runner, key, unlocked
   hardware, enabled detection, normal controls and no warnings or faults.
   Changes at the physical controls cancel an outstanding confirmation. The

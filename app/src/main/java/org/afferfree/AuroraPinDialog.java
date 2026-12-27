@@ -1,7 +1,6 @@
 package org.afferfree;
 
 import android.annotation.SuppressLint;
-import androidx.annotation.RequiresApi;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.DialogInterface;
@@ -19,7 +18,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 
 /** A private keypad keeps PIN digits out of the IME, saved view state, reports and screenshots. */
-@RequiresApi(26)
+@androidx.annotation.RequiresApi(26)
 final class AuroraPinDialog {
     private static final Executor WORKER = Executors.newSingleThreadExecutor();
     private static final String PARK = "Stop the belt, let the incline settle and insert the safety key. Check the console for warnings.";
@@ -32,14 +31,16 @@ final class AuroraPinDialog {
         this.console = console;
     }
 
-    static void open(Activity screen, AuroraConsole console) {
+    static void open(Activity screen, AuroraConsole console, boolean automatic) {
         AuroraPinDialog dialog = new AuroraPinDialog(screen, console);
         WORKER.execute(() -> {
             try {
                 dialog.store = new AuroraPin(screen.getApplicationContext());
                 boolean set = dialog.store.configured();
                 screen.runOnUiThread(() -> {
-                    if (dialog.active() && screen.hasWindowFocus()) dialog.menu(set);
+                    if (!dialog.active() || !screen.hasWindowFocus()) return;
+                    if (automatic) dialog.enter(set ? Mode.UNLOCK : Mode.SET);
+                    else dialog.menu(set);
                 });
             } catch (IOException | RuntimeException unavailable) {
                 dialog.unavailable();
@@ -66,6 +67,7 @@ final class AuroraPinDialog {
                             + "Keep it private. Setting the PIN does not unlock the belt.")
                     .setPositiveButton("Set local PIN", (d, i) -> enter(Mode.SET))
                     .setNegativeButton(android.R.string.cancel, null).show();
+            AuroraAdjustments.track(screen, setup);
             setup.getButton(DialogInterface.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
             return;
         }
@@ -80,6 +82,7 @@ final class AuroraPinDialog {
                     else if (open) AuroraAdjustments.choose(screen, null, console);
                     else enter(Mode.UNLOCK);
                 }).setNegativeButton(android.R.string.cancel, null).show();
+        AuroraAdjustments.track(screen, menu);
         menu.getListView().setFilterTouchesWhenObscured(true);
     }
 
@@ -111,7 +114,7 @@ final class AuroraPinDialog {
             this.ticket = ticket;
             titles = switch (mode) {
                 case UNLOCK -> new String[]{"Enter local PIN to unlock Tread+"};
-                case SET -> new String[]{"Choose a four-digit PIN", "Confirm new PIN"};
+                case SET -> new String[]{"Set local Tread+ PIN", "Confirm new PIN"};
                 case CHANGE -> new String[]{"Enter current PIN", "Choose a new PIN", "Confirm new PIN"};
             };
             pins = new byte[titles.length][4];
@@ -122,6 +125,14 @@ final class AuroraPinDialog {
             body.setOrientation(LinearLayout.VERTICAL);
             body.setImportantForAutofill(LinearLayout.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
             body.setSaveFromParentEnabled(false);
+            TextView note = new TextView(screen);
+            note.setText(mode == Mode.SET ? "Choose four digits for this app. Keep this PIN separate from your Peloton passcode."
+                    : mode == Mode.UNLOCK ? "Unlocking enables the physical controls. Keep the belt stopped."
+                    : "Verify your current PIN before changing it.");
+            note.setGravity(Gravity.CENTER);
+            int pad = (int) (16 * screen.getResources().getDisplayMetrics().density);
+            note.setPadding(pad, 0, pad, pad / 2);
+            body.addView(note);
             mask.setTextSize(22);
             mask.setGravity(Gravity.CENTER);
             body.addView(mask);
@@ -150,6 +161,7 @@ final class AuroraPinDialog {
             dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
             dialog.setOnDismissListener(d -> { if (!submitted) wipe(); });
             dialog.show();
+            AuroraAdjustments.track(screen, dialog);
             next = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
             next.setFilterTouchesWhenObscured(true);
             next.setOnClickListener(v -> {
@@ -189,6 +201,11 @@ final class AuroraPinDialog {
                 };
                 screen.runOnUiThread(() -> {
                     if (!active()) return;
+                    if (result == AuroraPin.Result.OK && mode == Mode.SET && console.canEnroll()) {
+                        // Enrollment never unlocks the controller. A separate PIN entry and tap do that.
+                        enter(Mode.UNLOCK);
+                        return;
+                    }
                     message(switch (result) {
                         case WAIT -> "Too many attempts. Wait before trying again.";
                         case INVALID -> "Incorrect PIN.";

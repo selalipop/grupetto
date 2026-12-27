@@ -87,6 +87,51 @@ public class AuroraConsoleTest {
         if (c != null) assertEquals(new Command(Kind.KEEP_ALIVE, 1), c);
     }
 
+    @Test public void pinPromptRequiresVerifiedParkedUsbAndStaysDismissedUntilNextVisit() throws Exception {
+        Rig other = new Rig().word(2, 106).idle();
+        assertNull(other.console.controls());
+        assertFalse(other.console.takePrompt());
+        Rig r = new Rig().put(57, 0);
+        r.ready = false;
+        assertNull(r.idle().console.controls());
+        assertFalse(r.console.takePrompt());
+        r.ready = true;
+        assertFalse(r.idle().console.controls().pinReady());
+        assertFalse(r.console.takePrompt());
+        assertNull(r.put(57, 255).tick());
+        assertFalse(r.console.takePrompt());
+        assertTrue(r.idle().console.controls().pinReady());
+        assertTrue(r.console.takePrompt());
+        assertFalse(r.idle().console.takePrompt());
+        assertNotNull(r.console.challenge());
+        r.console.foreground(false);
+        assertNull(r.console.controls());
+        r.console.foreground(true);
+        assertTrue(r.idle().console.takePrompt());
+        assertFalse(r.console.takePrompt());
+        r.authenticate();
+        assertFalse(r.console.takePrompt());
+        assertFalse(r.console.controls().pinReady());
+    }
+
+    @Test public void renderingControlsNeverConsumesAnOfferAndReflectsPendingAndStaleState() throws Exception {
+        Rig r = new Rig().run();
+        assertFalse(r.console.takePrompt());
+        Offer offer = r.console.offer();
+        assertNotNull(offer);
+        for (int n = 0; n < 10; n++) {
+            assertEquals(new AuroraAdjustments.Controls(false, true, true, true, true), r.console.controls());
+        }
+        assertTrue(r.console.request(offer, Step.SLOWER));
+        AuroraAdjustments.Controls waiting = new AuroraAdjustments.Controls(false, false, false, false, false);
+        assertEquals(waiting, r.console.controls());
+        assertEquals(new Command(Kind.SPEED, 29), r.tick());
+        assertEquals(waiting, r.console.controls());
+        r.now += 5_000;
+        assertNull(r.console.controls());
+        assertFalse(r.console.takePrompt());
+    }
+
     @Test public void noUnlockWithoutAnExplicitLiveTicketAndHardwareEcho() throws Exception {
         Rig rig = new Rig().idle();
         assertTrue(rig.console.description().contains("Hardware locked"));

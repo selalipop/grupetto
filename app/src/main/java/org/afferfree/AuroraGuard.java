@@ -177,6 +177,11 @@ final class AuroraGuard implements ControllerCallback.Interlocks {
                 && advanced >= 0 && now >= advanced && now - advanced < CLOCK_LIMIT;
     }
 
+    // A display refresh never replaces the one offer a person is currently confirming.
+    synchronized Position available() {
+        return ready(clock.elapsedMs()) ? position : null;
+    }
+
     synchronized Offer offer() {
         long now = clock.elapsedMs();
         latestOffer = ready(now) ? new Offer(position, now) : null;
