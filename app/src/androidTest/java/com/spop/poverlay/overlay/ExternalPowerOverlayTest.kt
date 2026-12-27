@@ -47,6 +47,7 @@ class ExternalPowerOverlayTest {
         compose.onNodeWithText("Power").assertIsDisplayed()
     }
     @Test fun minimizedComparisonFitsWithoutAttachedShifters() {
+        val calories = mutableStateOf("1234")
         compose.setContent { MaterialTheme {
             Box(Modifier.fillMaxSize().background(Color(0xFF101820)).padding(12.dp)) {
                 OverlayMinimizedContent(
@@ -60,6 +61,7 @@ class ExternalPowerOverlayTest {
                     resistanceLabel = "40",
                     inclineLabel = "0",
                     heartRateLabel = "125",
+                    caloriesLabel = calories,
                     showPowerField = true,
                     showCadenceField = true,
                     showResistanceField = true,
@@ -83,6 +85,11 @@ class ExternalPowerOverlayTest {
         val primary = compose.onNodeWithText("210").fetchSemanticsNode().boundsInRoot
         val secondary = compose.onNodeWithText("Peloton 145 W").fetchSemanticsNode().boundsInRoot
         assertTrue(secondary.top >= primary.bottom)
+        val total = compose.onNodeWithText("1234").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue("Four-digit calories fit on one line", total.height <= primary.height)
+        compose.onNodeWithContentDescription("Expand").assertIsDisplayed()
+        compose.runOnIdle { calories.value = "1235" }
+        compose.onNodeWithText("1235").assertIsDisplayed()
         screenshot("external-power-minimized.png")
     }
     private fun screenshot(name: String) {
