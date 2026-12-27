@@ -106,6 +106,7 @@ fun Overlay(
     onTimerLayout: (IntSize) -> Unit,
     ftpWattsFlow: StateFlow<Int?>? = null,
     showPowerZonesWhenExpandedFlow: StateFlow<Boolean>? = null,
+    statusChip: @Composable (State<Int?>, Boolean) -> Unit = { _, _ -> },
 ) {
     val displayedPower by sensorViewModel.powerDisplay.collectAsState()
     val powerWatts = remember(displayedPower.watts) {
@@ -146,9 +147,15 @@ fun Overlay(
     val speedLabel by sensorViewModel.speedLabel.collectAsState(initial = "")
     val incline by sensorViewModel.inclineValue.collectAsState(initial = SensorValuePlaceholderText)
     val calories by sensorViewModel.caloriesValue.collectAsStateWithLifecycle(initialValue = SensorValuePlaceholderText)
-    val heartRate by HeartRateManager.heartRate.collectAsStateWithLifecycle(initialValue = null)
+    val liveBpm = HeartRateManager.heartRate.collectAsStateWithLifecycle()
+    val heartRate = if (showHeartRate) liveBpm.value else null
     val heartRateZones by HeartRateManager.heartRateZones.collectAsStateWithLifecycle(initialValue = null)
     val connectedHeartRateDevice by HeartRateManager.connectedDevice.collectAsStateWithLifecycle(initialValue = null)
+    // Share the monitor subscription. With the main HR card off, only the chip reads live beats.
+    val showStatusChip = com.spop.poverlay.OverlayItem.StatusChip in overlayItems
+    val chip = @Composable {
+        if (showStatusChip) statusChip(liveBpm, connectedHeartRateDevice != null)
+    }
     val heartRateColor = remember(heartRate, heartRateZones) {
         val bpm = heartRate
         val zones = heartRateZones
@@ -262,6 +269,7 @@ fun Overlay(
             showSpeedField = showSpeed,
             showHeartRateField = showHeartRate,
             flywheelLabel = flywheelLabel,
+            statusChip = chip,
             rampLabel = rampLabel,
             onRampTap = { sensorViewModel.cycleRampRate() },
             heartRateColor = heartRateColor,
@@ -413,6 +421,7 @@ fun Overlay(
                 showHeartRateField = showHeartRate,
                 showCaloriesField = showCalories,
                 flywheelLabel = flywheelLabel,
+                statusChip = chip,
                 emulationLabel = sensorViewModel.emulatedModel,
                 rampLabel = rampLabel,
                 onRampTap = { sensorViewModel.cycleRampRate() },

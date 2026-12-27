@@ -8,6 +8,7 @@ import androidx.compose.foundation.verticalScroll
 
 import com.spop.poverlay.releases.AboutUpdates
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.input.KeyboardType
@@ -30,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,9 +65,7 @@ private data class UiScale(
 fun ConfigurationPage(viewModel: ConfigurationViewModel) {
     val permission by viewModel.showPermissionInfo
     val release by viewModel.latestRelease
-    val boot by viewModel.autoStartOnBoot.collectAsStateWithLifecycle()
     val timer by viewModel.showTimerWhenMinimized.collectAsStateWithLifecycle()
-    val autoPauseTimer by viewModel.autoPauseTimer.collectAsStateWithLifecycle()
     val overlayItems by viewModel.overlayItems.collectAsStateWithLifecycle()
     val ble by viewModel.bleTxEnabled.collectAsStateWithLifecycle()
     val dircon by viewModel.dirConEnabled.collectAsStateWithLifecycle()
@@ -184,6 +184,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                         ("power" to "Power & calibration").takeUnless { diagnosticsOnly },
                         ("heart" to "Heart rate").takeUnless { diagnosticsOnly },
                         ("connections" to "Connections").takeUnless { diagnosticsOnly },
+                        ("overlay" to "Overlay & startup").takeUnless { diagnosticsOnly },
                         "appearance" to "Appearance",
                         ("shifters" to "Shift buttons").takeIf { bike.connected },
                         "diagnostics" to "Diagnostics",
@@ -266,8 +267,6 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                                             else -> "Not running"
                                         }, dircon && dirconStatus == com.spop.poverlay.dircon.DirConStatus.Listening)
                                         Text("Bluetooth name: Grupetto", fontSize = 14.sp, color = Color(0xFF9EAEC0))
-                                        if (boot && !background) Text("Allow location all the time in Android settings for sensor reconnection after boot.",
-                                            fontSize = 12.sp, color = Color(0xFFFBBF24))
                                         if (viewModel.antPlusSupported) {
                                             Divider(Modifier.padding(vertical = 8.dp))
                                             SettingSwitch(antLabel, ant, viewModel::onAntPlusTxEnabledClicked)
@@ -276,6 +275,23 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                                                 Text("Pair indoor trainer 4 on your head unit to control the Bike+.", fontSize = 14.sp)
                                             }
                                         }
+                                    }
+                                    "overlay" -> {
+                                        val boot by viewModel.autoStartOnBoot.collectAsStateWithLifecycle()
+                                        val autoPause by viewModel.autoPauseTimer.collectAsStateWithLifecycle()
+                                        val chipItems by viewModel.statusChipItems.collectAsStateWithLifecycle()
+                                        // Keep the switches within reach even when the overlay is docked on the right.
+                                        Row(Modifier.widthIn(max = 700.dp), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+                                            SettingSwitch("Auto-pause timer", autoPause, viewModel::onAutoPauseTimerClicked,
+                                                modifier = Modifier.weight(1f))
+                                            SettingSwitch("Start with the tablet", boot, viewModel::onAutoStartOnBootClicked,
+                                                modifier = Modifier.weight(1f))
+                                        }
+                                        if (boot && !background) Text("Allow location all the time in Android settings for sensor reconnection after boot.",
+                                            fontSize = 12.sp, color = Color(0xFFFBBF24))
+                                        Divider(Modifier.padding(vertical = 8.dp))
+                                        StatusChipSettings(OverlayItem.StatusChip in overlayItems, chipItems,
+                                            viewModel.antPlusSupported, viewModel::setStatusChipItem)
                                     }
                                     "appearance" -> AppearanceSettings(viewModel::setGreyscale, viewModel::setOverlayTransparency)
                                     "shifters" -> ShifterSettings(showShifters, shifterInset, viewModel::setShowShifters, viewModel::setShifterInset,
@@ -293,14 +309,12 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                     }
                 } else {
                     BasicSettings(Modifier.weight(2f), viewModel.isTread, bike, appConnected, running, ble, dircon, ant,
-                        viewModel.antPlusSupported, antLabel, timer, autoPauseTimer, boot, showShifters,
+                        viewModel.antPlusSupported, antLabel, timer, showShifters,
                         background,
                         overlayItems, OverlayItem.forDevice(viewModel.isTread, viewModel.calibrationSupported),
                         hr?.let { it.name ?: it.address }, bpm, meter?.let { it.name ?: it.address }, externalWatts?.watts,
                         equipment, watts.isFinite() || cadence.isFinite(), onRequestUsb = viewModel::requestUsbAccess,
                         onOverlayItem = viewModel::setOverlayItem, onTimer = viewModel::onShowTimerWhenMinimizedClicked,
-                        onAutoPauseTimer = viewModel::onAutoPauseTimerClicked,
-                        onBoot = viewModel::onAutoStartOnBootClicked,
                         onBackgroundLocation = viewModel::onAllowLocationAllTheTimeClicked,
                         onBle = viewModel::onBleTxEnabledClicked,
                         onDirCon = viewModel::onDirConEnabledClicked, onAnt = viewModel::onAntPlusTxEnabledClicked,
@@ -459,8 +473,9 @@ private fun TileActionButton(label: String, onClick: () -> Unit, modifier: Modif
 }
 
 @Composable
-private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true,
+    modifier: Modifier = Modifier) {
+    Row(modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f), fontSize = 16.sp, color = if (enabled) Color.Unspecified else Color(0xFF6B7A8C))
         Switch(checked, onChange, Modifier.semantics { contentDescription = label }, enabled = enabled)
     }
@@ -773,12 +788,12 @@ internal fun BikePlusUsbPrompt(status: EquipmentStatus?, onRequest: () -> Unit) 
 @Composable
 private fun BasicSettings(
     modifier: Modifier, isTread: Boolean, bike: com.spop.poverlay.control.ControlState, appConnected: Boolean, overlayRunning: Boolean,
-    ble: Boolean, dircon: Boolean, ant: Boolean, antSupported: Boolean, antLabel: String, timer: Boolean, autoPauseTimer: Boolean, boot: Boolean, shifters: Boolean,
+    ble: Boolean, dircon: Boolean, ant: Boolean, antSupported: Boolean, antLabel: String, timer: Boolean, shifters: Boolean,
     backgroundLocation: Boolean,
     overlayItems: Set<OverlayItem>, itemsForDevice: List<OverlayItem>,
     heartRateMonitor: String?, bpm: Int?, powerMeter: String?, meterWatts: Int?,
     equipment: EquipmentStatus?, hasReadings: Boolean, onRequestUsb: () -> Unit,
-    onOverlayItem: (OverlayItem, Boolean) -> Unit, onTimer: (Boolean) -> Unit, onAutoPauseTimer: (Boolean) -> Unit, onBoot: (Boolean) -> Unit,
+    onOverlayItem: (OverlayItem, Boolean) -> Unit, onTimer: (Boolean) -> Unit,
     onBackgroundLocation: () -> Unit,
     onBle: (Boolean) -> Unit, onDirCon: (Boolean) -> Unit, onAnt: (Boolean) -> Unit, onShifters: (Boolean) -> Unit,
     onDialog: (String) -> Unit, onAdvanced: () -> Unit, onToggleOverlay: () -> Unit,
@@ -794,7 +809,7 @@ private fun BasicSettings(
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             EquipmentCheck(Modifier.weight(1f), equipment, isTread, hasReadings, bike.connected, onRequestUsb)
-            // Tap the card to show or hide the full metrics overlay (the floating G badge stays active).
+            // Tap the card to show or hide the full metrics overlay.
             StatusCheck(Modifier.weight(1f), overlayRunning,
                 if (overlayRunning) "Metrics overlay on" else "Metrics overlay off",
                 if (overlayRunning) "Tap here to hide it" else "Tap here to show it",
@@ -813,18 +828,12 @@ private fun BasicSettings(
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             SettingsTile("Show on the overlay", Modifier.weight(1f).fillMaxHeight(), Color(0xFF34D399)) {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Tap to show or hide.", fontSize = 13.sp, color = Color(0xFF9EAEC0))
-                    val toggles: List<Triple<String, Boolean, (Boolean) -> Unit>> =
+                    Text(if (OverlayItem.StatusChip in overlayItems) "Customize the status chip in Advanced → Overlay & startup."
+                        else "Tap to show or hide.", fontSize = 13.sp, color = Color(0xFF9EAEC0))
+                    OverlayToggles(
                         itemsForDevice.map { item -> Triple(item.label, item in overlayItems, { on: Boolean -> onOverlayItem(item, on) }) } +
                             Triple("Timer when minimized", timer, onTimer)
-                    toggles.chunked(2).forEach { pair ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            pair.forEach { (label, on, change) -> OverlayToggle(label, on, Modifier.weight(1f)) { change(!on) } }
-                            if (pair.size == 1) Spacer(Modifier.weight(1f))
-                        }
-                    }
-                    SettingSwitch("Auto-pause timer", autoPauseTimer, onAutoPauseTimer)
-                    SettingSwitch("Start with the tablet", boot, onBoot)
+                    )
                 }
             }
             SettingsTile("Connectivity", Modifier.weight(1f).fillMaxHeight(), Color(0xFF60A5FA)) {
@@ -937,19 +946,45 @@ private fun StatusCheck(modifier: Modifier, ok: Boolean, title: String, detail: 
     }
 }
 
+@Composable
+internal fun StatusChipSettings(
+    shown: Boolean, items: Set<StatusChipItem>, antSupported: Boolean,
+    onItem: (StatusChipItem, Boolean) -> Unit,
+) {
+    Text("Status chip", fontWeight = FontWeight.SemiBold)
+    val hint = when {
+        !items.hasStatusIndicator(antSupported) -> "Choose at least one indicator to display the chip."
+        !shown -> "Turn on Status chip under Show on the overlay in basic settings to see your choices."
+        else -> "Hiding an indicator keeps the connection active. Counts appear beside Bluetooth and Wi-Fi when linked."
+    }
+    Text(hint, fontSize = 13.sp, color = Color(0xFF9EAEC0))
+    OverlayToggles(StatusChipItem.entries.filter { it.isAvailable(antSupported) }.map { item ->
+        Triple(item.label, item in items, { on: Boolean -> onItem(item, on) })
+    }, columns = 3)
+}
+
+@Composable
+private fun OverlayToggles(toggles: List<Triple<String, Boolean, (Boolean) -> Unit>>, columns: Int = 2) {
+    toggles.chunked(columns).forEach { row ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            row.forEach { (label, on, change) -> OverlayToggle(label, on, Modifier.weight(1f), change) }
+            repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+        }
+    }
+}
+
 /** One tap-to-toggle tile: shown (green, ticked) or hidden. */
 @Composable
-private fun OverlayToggle(label: String, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun OverlayToggle(label: String, on: Boolean, modifier: Modifier, onChange: (Boolean) -> Unit) {
     // One fixed height for every tile, so a label that needs two lines ("Flywheel temperature")
-    // doesn't make its tile bigger than the rest. Shorter than the usual 48 dp so "Start with the
-    // tablet" fits below all the toggles.
-    Surface(modifier.height(38.dp).clickable(onClick = onClick),
+    // doesn't make its tile bigger than the rest.
+    Surface(modifier.height(48.dp).toggleable(on, role = Role.Checkbox, onValueChange = onChange),
         color = if (on) Color(0xFF12301F) else Color(0xFF111A23),
         shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
         border = androidx.compose.foundation.BorderStroke(1.dp, if (on) Color(0xFF2F7A55) else Color(0xFF2A3A4B))) {
         Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(if (on) Icons.Filled.CheckCircle else Icons.Filled.AddCircle,
-                contentDescription = if (on) "Shown" else "Hidden", tint = if (on) Color(0xFF34D399) else Color(0xFF52728F))
+                contentDescription = null, tint = if (on) Color(0xFF34D399) else Color(0xFF52728F))
             Spacer(Modifier.width(8.dp))
             Text(label, fontSize = 13.sp, lineHeight = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 color = if (on) Color(0xFFE6EDF5) else Color(0xFF9EAEC0))

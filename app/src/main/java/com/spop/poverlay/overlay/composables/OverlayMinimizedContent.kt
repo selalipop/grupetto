@@ -76,6 +76,7 @@ fun OverlayMinimizedContent(
     powerComparison: String? = null,
     powerSourceLabel: String? = null,
     powerZone: Int? = null,
+    statusChip: @Composable () -> Unit = {},
 ) {
     val backgroundShape = if (isMinimized) {
         RoundedCornerShape(8.dp)
@@ -146,6 +147,7 @@ fun OverlayMinimizedContent(
             )
         }
         if (flywheelLabel != null) FlywheelChip(flywheelLabel)
+        statusChip()
         if (isMinimized) {
             if (showPowerField) {
                 Spacer(modifier = Modifier.width(4.dp))

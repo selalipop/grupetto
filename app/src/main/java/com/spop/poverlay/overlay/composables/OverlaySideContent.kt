@@ -82,6 +82,7 @@ fun OverlaySideContent(
     onLayout: (IntSize) -> Unit,
     showPowerZones: Boolean = false,
     currentPowerZone: Int? = null,
+    statusChip: @Composable () -> Unit = {},
 ) {
     val onLeft = location != OverlayLocation.Right
     val shape = if (onLeft) RoundedCornerShape(topEnd = OverlayCornerRadius, bottomEnd = OverlayCornerRadius)
@@ -163,6 +164,7 @@ fun OverlaySideContent(
             )
         }
         if (flywheelLabel != null) FlywheelChip(flywheelLabel, leadingSpace = false)
+        statusChip()
     }
 }
 

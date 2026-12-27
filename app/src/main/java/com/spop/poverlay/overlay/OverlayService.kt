@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.ComposeView
@@ -98,6 +99,7 @@ class OverlayService : LifecycleEnabledService() {
     private var shifterWindows: FixedShifterWindows? = null
     private val bleServer by lazy { (application as GrupettoApplication).bleServer }
     private val antPlusServer by lazy { (application as GrupettoApplication).antPlusServer }
+    private val blePermissionsGranted = mutableStateOf(false)
 
     override fun onCreate() {
         super.onCreate()
@@ -134,7 +136,6 @@ class OverlayService : LifecycleEnabledService() {
             (application as GrupettoApplication).powerMeterManager.start()
         syncBackgroundExecutionGuards()
         buildDialog()
-        (application as GrupettoApplication).statusChipHost.ensureStarted()
     }
 
     override fun onBind(intent: Intent?): IBinder? {
@@ -145,14 +146,12 @@ class OverlayService : LifecycleEnabledService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if ((application as GrupettoApplication).sensorInterface.diagnosticsOnly) return START_NOT_STICKY
         Timber.i("overlay service received intent")
-        (application as GrupettoApplication).statusChipHost.ensureStarted()
         syncBackgroundExecutionGuards()
         return START_STICKY
     }
 
     override fun onDestroy() {
         mutableIsRunning.value = false
-        (application as? GrupettoApplication)?.statusChipHost?.scheduleStopIfIdle()
         removeOverlayViews()
         releaseWakeLock()
         dialog = null
@@ -163,7 +162,6 @@ class OverlayService : LifecycleEnabledService() {
         super.onConfigurationChanged(newConfig)
         dialog?.onScreenSizeChanged(screenSize())
         shifterWindows?.refresh()
-        (application as? GrupettoApplication)?.statusChipHost?.refreshBounds()
     }
 
     private fun screenSize() = Size(
@@ -177,9 +175,9 @@ class OverlayService : LifecycleEnabledService() {
 
         // Shared, Application-scoped sensor interface (also used by bleServer/antPlusServer) -
         // do not .stop() it here, its lifetime is the process lifetime.
-        val sensorInterface = (application as GrupettoApplication).sensorInterface
-        val configurationRepository = ConfigurationRepository(applicationContext, this,
-            (application as GrupettoApplication).configurationPreferencesName)
+        val app = application as GrupettoApplication
+        val sensorInterface = app.sensorInterface
+        val configurationRepository = ConfigurationRepository(applicationContext, this, app.configurationPreferencesName)
 
         val timerViewModel = OverlayTimerViewModel(
             configurationRepository,
@@ -295,6 +293,11 @@ class OverlayService : LifecycleEnabledService() {
                         dialogViewModel::onTimerOverlayLayout,
                         ftpWattsFlow = configurationRepository.ftpWatts,
                         showPowerZonesWhenExpandedFlow = configurationRepository.showPowerZonesWhenExpanded,
+                        statusChip = { bpm, hrConnected ->
+                            if (!reportVisible.collectAsState().value) {
+                                StatusChip(app, configurationRepository, blePermissionsGranted.value, bpm, hrConnected)
+                            }
+                        },
                     )
                 }
             }
@@ -488,7 +491,8 @@ class OverlayService : LifecycleEnabledService() {
         if ((application as GrupettoApplication).emulatedModel != null) return
         val bleEnabled = isBleTxEnabled()
         val dirConEnabled = isDirConEnabled()
-        val shouldRunBle = bleEnabled && hasBleRuntimePermissions()
+        blePermissionsGranted.value = hasBleRuntimePermissions()
+        val shouldRunBle = bleEnabled && blePermissionsGranted.value
 
         bleServer.syncTransports(bleEnabled = shouldRunBle, dirConEnabled = dirConEnabled)
 

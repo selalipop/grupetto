@@ -62,9 +62,44 @@ class OverlayItemsTest {
     }
 
     @Test
-    fun `a new install shows everything but the flywheel temperature`() {
+    fun `a new install hides the flywheel temperature and status chip`() {
         repository().use { config ->
-            assertEquals(OverlayItem.values().toSet() - OverlayItem.FlywheelTemperature, config.overlayItems.value)
+            assertEquals(OverlayItem.entries.toSet() - OverlayItem.FlywheelTemperature - OverlayItem.StatusChip,
+                config.overlayItems.value)
+            assertEquals(StatusChipItem.entries.toSet(), config.statusChipItems.value)
+        }
+    }
+
+    @Test
+    fun `counts and unavailable radios do not keep an empty chip visible`() {
+        val counts = setOf(StatusChipItem.ClientCounts)
+        assertFalse(counts.hasStatusIndicator(antSupported = true))
+        val withAnt = counts + StatusChipItem.AntPlus
+        assertFalse(withAnt.hasStatusIndicator(antSupported = false))
+        assertTrue(withAnt.hasStatusIndicator(antSupported = true))
+        assertTrue((withAnt + StatusChipItem.Bluetooth).hasStatusIndicator(antSupported = false))
+    }
+
+    @Test
+    fun `each chip indicator is remembered independently of the chip and other overlay items`() {
+        val all = StatusChipItem.entries.toSet()
+        for (item in all) {
+            repository().use { config ->
+                config.setStatusChipItem(item, false)
+                assertEquals(all - item, config.statusChipItems.value)
+                assertFalse(OverlayItem.StatusChip in config.overlayItems.value)
+                config.setOverlayItem(OverlayItem.StatusChip, true)
+            }
+            repository().use { config ->
+                assertTrue(OverlayItem.StatusChip in config.overlayItems.value)
+                assertTrue(OverlayItem.HeartRate in config.overlayItems.value)
+                assertEquals(all - item, config.statusChipItems.value)
+                assertTrue(config.bleTxEnabled.value)
+                assertTrue(config.dirConEnabled.value)
+                config.setOverlayItem(OverlayItem.StatusChip, false)
+                assertEquals(all - item, config.statusChipItems.value)
+                config.setStatusChipItem(item, true)
+            }
         }
     }
 
@@ -84,8 +119,10 @@ class OverlayItemsTest {
 
     @Test
     fun `settings list only what the machine has`() {
-        assertEquals(listOf(OverlayItem.Incline, OverlayItem.Speed, OverlayItem.HeartRate, OverlayItem.Chart),
+        assertEquals(listOf(OverlayItem.Incline, OverlayItem.Speed, OverlayItem.HeartRate, OverlayItem.Chart, OverlayItem.StatusChip),
             OverlayItem.forDevice(isTread = true, hasFlywheelEstimate = false))
+        assertTrue(OverlayItem.StatusChip in OverlayItem.forDevice(isTread = false, hasFlywheelEstimate = false))
+        assertTrue(OverlayItem.StatusChip in OverlayItem.forDevice(isTread = false, hasFlywheelEstimate = true))
         assertFalse(OverlayItem.FlywheelTemperature in OverlayItem.forDevice(isTread = false, hasFlywheelEstimate = false))
         assertFalse(OverlayItem.Incline in OverlayItem.forDevice(isTread = false, hasFlywheelEstimate = true))
         assertTrue(OverlayItem.FlywheelTemperature in OverlayItem.forDevice(isTread = false, hasFlywheelEstimate = true))
