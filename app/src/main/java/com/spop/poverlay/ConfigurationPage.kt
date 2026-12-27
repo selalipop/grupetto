@@ -1,5 +1,6 @@
 package com.spop.poverlay
 
+import android.app.Activity
 import com.spop.poverlay.ui.components.GrupettoTabs
 import com.spop.poverlay.ui.components.SavedSensorList
 import com.spop.poverlay.ui.components.SensorPickerScanEffect
@@ -30,6 +31,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -44,6 +46,8 @@ import com.spop.poverlay.sensor.heartrate.HeartRateManager
 import com.spop.poverlay.sensor.discovery.BikeDiscoveryPanel
 import com.spop.poverlay.sensor.discovery.GenerateReportButton
 import com.spop.poverlay.sensor.interfaces.EquipmentStatus
+import com.spop.poverlay.sensor.interfaces.EquipmentProvider
+import org.afferfree.AuroraAdjustments
 import com.spop.poverlay.sensor.power.PowerDisplay
 import com.spop.poverlay.sensor.power.DisplayPowerSource
 import com.spop.poverlay.sensor.tread.treadPower
@@ -163,7 +167,8 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                 if (viewModel.liveAurora) {
                     if (equipment?.treadMetrics == true) {
                         WorkoutTreadMetrics(checkNotNull(viewModel.treadMetrics))
-                    } else AuroraMetrics(equipment?.connected == true, speed, incline, watts)
+                    } else AuroraMetrics(equipment?.connected == true, speed, incline, watts,
+                        equipment.takeUnless { viewModel.changingService.value })
                 } else if (!diagnosticsOnly) Row(Modifier.fillMaxWidth().height(58.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (viewModel.isTread) {
@@ -772,6 +777,11 @@ private fun HeartRateManagerDialog(
 @Composable
 internal fun BikePlusUsbPrompt(status: EquipmentStatus?, onRequest: () -> Unit) {
     if (status?.needsBikePlusUsb != true) return
+    ForegroundConsolePrompt(onRequest)
+}
+
+@Composable
+private fun ForegroundConsolePrompt(onRequest: () -> Unit) {
     val view = LocalView.current
     LifecycleResumeEffect(view) {
         val listener = ViewTreeObserver.OnWindowFocusChangeListener { focused -> if (focused) onRequest() }
@@ -886,11 +896,49 @@ internal fun WorkoutTreadMetrics(updates: StateFlow<TreadMetrics?>) {
 }
 
 @Composable
-internal fun AuroraMetrics(connected: Boolean, speed: Float, incline: Float, watts: Float) {
+internal fun AuroraMetrics(connected: Boolean, speed: Float, incline: Float, watts: Float,
+    status: EquipmentStatus? = null) {
     Row(Modifier.fillMaxWidth().height(58.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         LiveMetric("SPEED", if (connected) displayMetric(speed, 1) else "—", "mph*", Color(0xFF60A5FA), Modifier.weight(1f))
         LiveMetric("INCLINE", if (connected) displayMetric(incline, 1) else "—", "%", Color(0xFF34D399), Modifier.weight(1f))
         LiveMetric("EST. POWER", if (connected) displayMetric(watts) else "—", "W", Color(0xFFFBBF24), Modifier.weight(1f))
+    }
+    if (connected && status?.localAuroraSteps == true) {
+        val screen = LocalContext.current as? Activity ?: return
+        val controls = status.auroraControls ?: return
+        val usb = status.provider == EquipmentProvider.BuiltIn
+        LifecycleResumeEffect(screen, usb, controls.pinReady()) {
+            onPauseOrDispose { AuroraAdjustments.dismiss(screen) }
+        }
+        if (usb && controls.pinReady()) {
+            ForegroundConsolePrompt { AuroraAdjustments.promptIfReady(screen) }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            AuroraStepPair("0.1", "Decrease speed by 0.1 mph", "Increase speed by 0.1 mph",
+                controls.slower(), controls.faster()) { AuroraAdjustments.speed(screen, usb, it) }
+            AuroraStepPair("0.5", "Lower incline by 0.5 percentage points", "Raise incline by 0.5 percentage points",
+                controls.lower(), controls.higher()) { AuroraAdjustments.incline(screen, usb, it) }
+            if (usb) OutlinedButton({ AuroraAdjustments.showUsb(screen) },
+                Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Tread+ PIN and controls") }
+            else OutlinedButton({ AuroraAdjustments.show(screen) },
+                Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Adjust speed or incline") }
+        }
+    }
+}
+
+@Composable
+private fun RowScope.AuroraStepPair(step: String, decrease: String, increase: String,
+    canDecrease: Boolean, canIncrease: Boolean, onStep: (Boolean) -> Unit) {
+    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton({ onStep(false) }, Modifier.weight(1f).heightIn(min = 48.dp)
+            .semantics { contentDescription = decrease }, enabled = canDecrease, contentPadding = PaddingValues(4.dp)) {
+            Text("−$step", fontSize = 18.sp)
+        }
+        OutlinedButton({ onStep(true) }, Modifier.weight(1f).heightIn(min = 48.dp)
+            .semantics { contentDescription = increase }, enabled = canIncrease, contentPadding = PaddingValues(4.dp)) {
+            Text("+$step", fontSize = 18.sp)
+        }
     }
 }
 

@@ -8,20 +8,83 @@ Only the former belongs to Aurora. Live readings require an explicit
 `aurora` or `aurora-refresh` platform. Aurora Refresh USB `317e:a008` alone
 allows diagnostics. An FTDI adapter alone cannot identify a Tread+.
 
-* **Automatic** tries Affernet, then Workout Services (MetricsService), then
-  a compatible installation of AfferFree.
-* **Prefer AfferFree** tries the compatible installed service first, followed
-  by Affernet and MetricsService. Compatibility requires the equipment service
-  to advertise `org.afferfree.AURORA_TELEMETRY` and Android to grant Grupetto
-  access. AfferFree 0.3.3 lacks that capability. AfferFree 0.3.4 can be
-  running while access is denied. In either case Grupetto can still use
-  MetricsService directly. Leave the installed apps and permissions in place.
+* **Automatic** follows the current AfferFree USB owner if one exists.
+  Otherwise it tries eligible G700 USB, Affernet, MetricsService and
+  compatible installed AfferFree in turn.
+* **Prefer AfferFree** tries the compatible installed app first, then the
+  built-in readers. A compatible app advertises
+  `org.afferfree.AURORA_TELEMETRY` and grants access to Grupetto.
 
-Both modes leave Affernet running. Grupetto releases each subscription before
-switching providers, retries with backoff and clears the display on disconnect.
-It never opens a Tread+ serial port, asks for USB access, starts SensorData,
-starts a workout or changes Tread Lock. The automatic overlay and broadcasting
-stay off.
+Grupetto releases each subscription before switching providers, retries with
+backoff and clears the display on disconnect. The Tread+ path never starts
+SensorData, a workout, the automatic overlay or a broadcast.
+
+### Automatic G700 USB handoff
+
+**Open the app only with the belt stopped and the deck clear.** On a confirmed
+Aurora G700 with a single matching FTDI adapter (`0403:6015`), Android may ask
+for USB access. A foreground launch starts setup automatically. Boot, a report
+and an equipment API subscription cannot initiate a takeover.
+If you deny USB access, leave the app and reopen it to allow a new prompt.
+The same visit never prompts repeatedly for the same adapter.
+
+On Affernet 3.6.2 the app requests a stop of the stock service. Android 13 and
+earlier also allow a background process cleanup request. Bound system clients
+can keep the port busy. The app requires an exclusive USB claim, leaves any
+kernel driver attached and requests that Android restart Affernet after release
+if Android accepted the stop. If access fails, look for the USB result and the
+fallback provider. Reopen Peloton if its service does not return.
+
+The reader checks framing, checksum, limits, packet sequence and controller
+time before accepting a stream. A gap of 750 ms or a frozen clock ends the
+connection. The report separates actual speed and grade from their targets.
+Diagnostics shows the hardware lock independently of local PIN verification.
+Raw diagnostic fields from another reader cannot authorize a command.
+
+After the first successful handoff from Affernet, a verified smart card 107
+and motor board 86 can receive one fixed zero-speed request. The app records
+the attempt per app and tablet boot before sending. It checks subsequent
+target speed, actual speed and motor RPM for zero. A short transfer, missing
+confirmation or maintenance reconnect never retries the request.
+Use the physical stop for emergencies. Hardware validation is pending.
+
+### Local USB PIN and controls
+
+On a supported direct connection, **Tread+ PIN and controls** manages a
+four-digit PIN for this app on this tablet. AfferFree and Grupetto have
+separate PINs. With an installed AfferFree USB owner, **Open AfferFree for
+PIN and controls** opens its dashboard. No credential or request crosses
+between apps. Choose a PIN distinct from Peloton's. The app stores a
+verifier outside Android backups and keeps its key in Android Keystore.
+Changing the PIN requires the current one. Repeated failures delay further
+attempts. Keep the PIN private and out of reports.
+
+* With the belt stopped, incline settled and safety key inserted, the
+  keypad opens on the ride console for setup or entry. Cancel to keep
+  viewing readings. Reopen **Tread+ PIN and controls** to try again, or
+  select **Change local PIN** while locked. Saving a PIN leaves the
+  hardware lock unchanged. Unlocking requires a separate PIN entry.
+* **Enter PIN to unlock** checks fresh controller status again before the
+  request. The app waits for the controller to report an unlocked state.
+  An open hardware lock alone never authorizes adjustments.
+* An authenticated session refreshes the enabled watchdog while readings
+  remain valid. Removing the key or losing the stream revokes control.
+  A hardware lock always requires fresh PIN entry. Reconnecting cannot replay
+  an unlock. **Lock Tread+** requests a lock at rest. The app also requests
+  a lock after 45 seconds at rest or when hidden at rest. Check the hardware
+  result on the console. The app cannot confirm a lock after disconnection.
+* During an existing steady run, use **−0.1** or **+0.1** under speed
+  for a 0.1 mph step, or **−0.5** or **+0.5** under incline for a
+  0.5 percentage point step. Confirm the displayed target within
+  five seconds. The next fresh packet must still show a runner, key, unlocked
+  hardware, enabled detection, normal controls and no warnings or faults.
+  Changes at the physical controls cancel an outstanding confirmation. The
+  app waits for target feedback and settled readings before another step.
+
+Use the physical controls to start and stop. The local PIN does not modify
+your Peloton passcode. No remote client receives the PIN or control authority.
+
+### Reading the diagnostics
 
 On a confirmed Tread+ the app opens **Advanced settings → Diagnostics** without
 asking for overlay, Bluetooth or background permissions.
@@ -53,7 +116,7 @@ direct stock connection in Grupetto can offer **Adjust speed or incline** on an 
 console. This is experimental and has only been exercised with synthetic
 inputs. Use the physical controls for starting, stopping and emergencies.
 
-The local option requires a system installation of Affernet 3.0.1 and matching
+The stock option requires a system installation of Affernet 3.0.1 and matching
 smart card 107 and motor board 86 status. The app waits for a positive unlock
 notification in the current connection. An already unlocked console may never
 send one. The app also checks the hardware lock, safety key, runner detection,
@@ -66,7 +129,7 @@ the controller's limits during a steady run. A changed target, stalled
 stream, removed key, disconnected provider or expired confirmation prevents
 that step. The stock call is one-way. The app requires target feedback and
 settled readings before another step. It never queues or retries a request.
-There is no remote adjustment, belt start, remote stop or PIN operation.
+The stock reader leaves PIN handling to Peloton.
 
 The hardware checks, notification timing and physical response still need
 controlled bench validation. A Tread+ diagnostics report only needs readings.
@@ -223,7 +286,7 @@ If you dismissed the prompt or started with the overlay alone, tap
 
 For other equipment, use **Request USB access** in Diagnostics when prompted.
 Grant access only to your equipment or its dedicated adapter. A permitted
-adapter takes priority when the reader opens. Tread+ uses Affernet or Workout Services through Android callbacks.
+adapter takes priority when the reader opens. Tread+ uses the separate [Aurora reader](#tread-aurora).
 Row and Phoenix have diagnostics only.
 Disconnecting disarms trainer control. Reconnecting never replays a target.
 

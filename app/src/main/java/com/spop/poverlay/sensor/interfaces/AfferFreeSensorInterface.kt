@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import org.afferfree.AuroraReader
+import org.afferfree.protocol.AuroraStream
 import org.afferfree.Machine
 import org.afferfree.Reading
 import org.afferfree.TreadMetrics
@@ -107,7 +108,7 @@ internal fun Reading.bikeSample() = BikeSample(watts, rpm, resistance,
 
 internal fun AuroraReader.Sample.reading() = Reading(
     speedTenths = frame().speed(), inclineTenths = frame().grade(), receivedMs = receivedMs(),
-    source = AfferFree.AURORA_STOCK, aurora = this,
+    source = source(), aurora = this,
 )
 
 internal fun TreadMetrics.reading() = Reading(
@@ -195,6 +196,7 @@ internal class InstalledAfferFree(
     }.buffer(32, BufferOverflow.DROP_OLDEST)
 
     private var lastPacketTime = 0L
+    private var direct: AuroraStream.Progress? = null
     private var lastMetrics: TreadMetrics? = null
     private var lastSequence = -1L
     private var lastWasInternal = false
@@ -214,7 +216,17 @@ internal class InstalledAfferFree(
         val reading = equipmentReading(machine, sample)
         if (machine == Machine.AURORA) {
             val update = reading?.treadMetrics
-            if (update != null) {
+            val live = reading?.aurora
+            if (live?.usb() != null) {
+                if (lastPacketTime != 0L || lastMetrics != null) throw IOException("Tread+ provider changed")
+                val progress = direct ?: AuroraStream.Progress().also { direct = it }
+                if (!progress.accept(live.usb(), live.frame().packetTime(), live.receivedMs())) {
+                    lastSequence = sequence
+                    return@mapNotNull null
+                }
+            } else if (direct != null) {
+                throw IOException("Tread+ USB source changed or expired")
+            } else if (update != null) {
                 val previous = lastMetrics
                 if (previous != null && !update.sameUnits(previous)) throw IOException("MetricsService units changed")
                 if (update.updates() <= (previous?.updates() ?: 0L) || update.receivedMs() <= received || lastPacketTime != 0L) {
@@ -222,7 +234,7 @@ internal class InstalledAfferFree(
                 }
                 lastMetrics = update
             } else {
-                val live = reading?.aurora ?: throw IOException("Invalid or stale Tread+ readings")
+                if (live == null) throw IOException("Invalid or stale Tread+ readings")
                 if (live.frame().packetTime() <= lastPacketTime || live.receivedMs() < received || lastMetrics != null) {
                     throw IOException("Tread+ readings stopped advancing")
                 }

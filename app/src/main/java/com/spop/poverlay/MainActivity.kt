@@ -124,6 +124,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        (application as GrupettoApplication).equipment?.auroraForeground(true)
         viewModel.onAppResumed()
     }
 
@@ -133,6 +134,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        (application as GrupettoApplication).equipment?.auroraForeground(false)
         super.onStop()
         viewModel.onAppStopped()
     }

@@ -17,6 +17,7 @@ import com.spop.poverlay.sensor.interfaces.EquipmentProvider
 import com.spop.poverlay.sensor.interfaces.EquipmentStatus
 import com.spop.poverlay.ui.theme.PTONOverlayTheme
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.afferfree.AuroraAdjustments
 import org.afferfree.Machine
 import org.afferfree.TreadMetrics
 import org.junit.Assert.*
@@ -79,7 +80,7 @@ class BikeDiscoveryPanelTest {
         compose.onNodeWithText("Adjust speed or incline").assertDoesNotExist()
         compose.onNodeWithText("Request USB access").assertDoesNotExist()
         compose.onNodeWithText("Prefer AfferFree").assertIsDisplayed().performClick()
-        compose.onNodeWithText("Both keep Affernet running", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("try the installed app first", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Switch & restart").performClick()
         compose.runOnIdle {
             assertEquals(listOf(BikeServiceChoice.AfferFree), choices)
@@ -91,15 +92,24 @@ class BikeDiscoveryPanelTest {
     @Test fun onlyAnEligibleDirectStockReaderCanOfferLocalSteps() {
         status.value = EquipmentStatus("Tread+", connected = true, controller = Machine.AURORA,
             provider = EquipmentProvider.Metrics, treadMetrics = true)
-        showPanel(tread = true)
+        showPanel(tread = true, metrics = true)
         compose.onNodeWithText("Controls unavailable", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Adjust speed or incline").assertDoesNotExist()
         compose.runOnIdle { status.value = status.value.copy(provider = EquipmentProvider.Installed,
-            treadMetrics = false, localAuroraSteps = true) }
+            treadMetrics = false, auroraControls = AuroraAdjustments.Controls(false, true, true, true, true)) }
         compose.onNodeWithText("Adjust speed or incline").assertDoesNotExist()
         compose.runOnIdle { status.value = status.value.copy(provider = EquipmentProvider.Affernet) }
         compose.onNodeWithText("Adjust speed or incline").assertIsDisplayed()
+        compose.runOnIdle { status.value = status.value.copy(provider = EquipmentProvider.BuiltIn,
+            auroraUsbStatus = "Hardware locked") }
+        compose.onNodeWithText("Adjust speed or incline").assertDoesNotExist()
+        compose.onNodeWithText("Tread+ PIN and controls").assertIsDisplayed()
+        compose.onNodeWithText("Open AfferFree for PIN and controls").assertDoesNotExist()
+        compose.runOnIdle { status.value = status.value.copy(provider = EquipmentProvider.Installed) }
+        compose.onNodeWithText("Tread+ PIN and controls").assertDoesNotExist()
+        compose.onNodeWithText("Open AfferFree for PIN and controls").assertIsDisplayed()
         compose.runOnIdle { status.value = EquipmentStatus.TreadPlus }
+        compose.onNodeWithText("Open AfferFree for PIN and controls").assertDoesNotExist()
         compose.onNodeWithText("Adjust speed or incline").assertDoesNotExist()
         assertEquals(0, scans)
         assertEquals(0, usb)
@@ -150,17 +160,48 @@ class BikeDiscoveryPanelTest {
         assertEquals(0, cancels)
     }
 
-    private fun showPanel(width: Int = 992, tread: Boolean = false) {
+    private fun showPanel(width: Int = 992, tread: Boolean = false, metrics: Boolean = false) {
         compose.setContent {
             PTONOverlayTheme {
                 Surface(Modifier.widthIn(max = width.dp).heightIn(max = 390.dp), color = Color(0xFF19232F),
                     contentColor = Color.White) {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
+                        if (metrics) com.spop.poverlay.AuroraMetrics(status.value.connected, 6f, 5f, 311.4f, status.value)
                         if (visible.value) BikeDiscoveryPanel(state, status, preview.value, tread, changing.value,
                             { choices += it }, { usb++ }, { scans++ }, { cancels++ }, { exports++ })
                     }
                 }
             }
+        }
+    }
+
+    @Test fun stepButtonsFollowLiveLimitsAndDisappearWhenTheReaderChanges() {
+        val direct = EquipmentStatus("Tread+", connected = true, controller = Machine.AURORA,
+            provider = EquipmentProvider.BuiltIn, auroraUsbStatus = "Hardware locked",
+            auroraControls = AuroraAdjustments.Controls(false, false, false, false, false))
+        status.value = direct
+        compose.setContent {
+            PTONOverlayTheme {
+                Column { com.spop.poverlay.AuroraMetrics(status.value.connected, 3.5f, 0f, 157f, status.value) }
+            }
+        }
+        val labels = listOf("−0.1", "+0.1", "−0.5", "+0.5")
+        labels.forEach { compose.onNodeWithText(it).assertIsDisplayed().assertIsNotEnabled() }
+        compose.onNodeWithText("Tread+ PIN and controls").assertIsDisplayed()
+        compose.runOnIdle { status.value = direct.copy(auroraUsbStatus = "Hardware unlocked",
+            auroraControls = AuroraAdjustments.Controls(false, true, true, false, true)) }
+        compose.onNodeWithContentDescription("Increase speed by 0.1 mph").assertIsEnabled()
+        compose.onNodeWithText("−0.1").assertIsEnabled()
+        compose.onNodeWithText("−0.5").assertIsNotEnabled()
+        compose.onNodeWithText("+0.5").assertIsEnabled()
+        // Even a stale controls snapshot must not enable another provider or a different machine.
+        val other = Machine.values().filter { it != Machine.AURORA }.map { direct.copy(controller = it) }
+        for (next in other + listOf(direct.copy(controller = null), direct.copy(connected = false),
+            direct.copy(provider = EquipmentProvider.Installed), direct.copy(provider = EquipmentProvider.Metrics),
+            direct.copy(treadMetrics = true), direct.copy(auroraUsbStatus = null), direct.copy(auroraControls = null))) {
+            compose.runOnIdle { status.value = next }
+            labels.forEach { compose.onNodeWithText(it).assertDoesNotExist() }
+            compose.onNodeWithText("Tread+ PIN and controls").assertDoesNotExist()
         }
     }
 

@@ -1,7 +1,12 @@
 package org.afferfree;
 
+import org.afferfree.protocol.AuroraStream;
+
+import static org.afferfree.protocol.AuroraStream.validEnvelope;
+import static org.afferfree.protocol.AuroraStream.word;
+
 /**
- * One directly registered stock session. No Binder client, workout feed or saved
+ * One local stock or USB session. No Binder client, workout feed or saved
  * sample can supply a permit. All times are local elapsed milliseconds.
  */
 final class AuroraGuard implements ControllerCallback.Interlocks {
@@ -47,20 +52,12 @@ final class AuroraGuard implements ControllerCallback.Interlocks {
         this.sender = sender;
     }
 
-    private static int word(byte[] p, int offset) {
-        return (p[offset] & 255) * 256 + (p[offset + 1] & 255);
-    }
-
     // Require the physical status and the corresponding typed callback to agree.
     // In particular a zero/default lock field alone never grants motion.
     private static boolean matchingStatus(ControllerCallback.Aurora f, byte[] p) {
-        if (f.version() != VERSION || f.fields() != 76 || f.unit() != 0 || f.packetTime() <= 0
-                || p == null || p.length != 256 || p[0] != (byte) 0xaa
-                || word(p, 2) != 107 || word(p, 4) != 86
-                || word(p, 251) != 0xdead || word(p, 253) != 0xbeef) return false;
-        byte sum = 0;
-        for (int i = 0; i < 255; i++) sum += p[i];
-        return sum == p[255] && f.packetTime() == (word(p, 223) * 65536L + word(p, 225));
+        return f.version() == VERSION && f.fields() == 76 && f.unit() == 0 && f.packetTime() > 0
+                && validEnvelope(p) && word(p, 2) == 107 && word(p, 4) == 86
+                && f.packetTime() == (word(p, 223) * 65536L + word(p, 225));
     }
 
     synchronized boolean supported() { return identified && !closed; }
@@ -117,47 +114,72 @@ final class AuroraGuard implements ControllerCallback.Interlocks {
             if (received >= 0 || locked != 0 || packet[214] != 1) lock(true);
             return;
         }
-        int count = word(packet, 241);
-        if (received >= 0 && (now <= received || now - received >= INTERVAL_LIMIT
-                || (advanced >= 0 && now - advanced >= CLOCK_LIMIT)
-                || ((count - counter) & 65535) != 1 || f.packetTime() < controllerTime
-                || f.packetTime() > controllerTime + 1)) {
+        track(now, f.packetTime(), word(packet, 241), f.speed(), f.grade(), f.targetSpeed(), f.targetGrade(),
+                word(packet, 180), f.maxSpeed(), word(packet, 202), f.maxGrade());
+    }
+
+    // Only the direct owner's PIN session supplies these readings, after hardware readback.
+    synchronized void trackUsb(AuroraStream.Reading r) {
+        if (closed || !unlocked || !AuroraConsole.running(r)) {
             close();
             return;
         }
-        if (controllerTime >= 0 && f.packetTime() > controllerTime) advanced = now;
+        track(r.receivedMs(), r.controllerTime(), r.status().counter(), r.speed(), r.grade(),
+                r.targetSpeed(), r.targetGrade(), r.controls().minSpeed(), r.maxSpeed(),
+                r.controls().minGrade(), r.maxGrade());
+    }
+
+    private void track(long now, long time, int count, int speed, int grade, int targetSpeed, int targetGrade,
+                       int minSpeed, int maxSpeed, int minGrade, int maxGrade) {
+        if (received >= 0 && (now <= received || now - received >= INTERVAL_LIMIT
+                || (advanced >= 0 && now - advanced >= CLOCK_LIMIT)
+                || ((count - counter) & 65535) != 1 || time < controllerTime
+                || time > controllerTime + 1)) {
+            close();
+            return;
+        }
+        if (controllerTime >= 0 && time > controllerTime) advanced = now;
         counter = count;
         received = now;
-        controllerTime = f.packetTime();
+        controllerTime = time;
         if (sent >= 0) {
             if (now - sent >= 3000) {
                 close();
                 return;
             }
-            if (f.targetSpeed() != expectedSpeed || f.targetGrade() != expectedGrade) {
-                if (f.targetSpeed() != priorSpeed || f.targetGrade() != priorGrade) close();
+            if (targetSpeed != expectedSpeed || targetGrade != expectedGrade) {
+                if (targetSpeed != priorSpeed || targetGrade != priorGrade) close();
                 return;
             }
             sent = -1;
         }
         // No step in a ramp, during a rider change, or before the previous target has settled.
-        if (f.speed() != f.targetSpeed() || f.grade() != f.targetGrade()) {
+        if (speed != targetSpeed || grade != targetGrade) {
             invalidate();
             return;
         }
-        if (position == null || position.speed != f.speed() || position.grade != f.grade()
-                || position.minSpeed != word(packet, 180) || position.maxSpeed != f.maxSpeed()
-                || position.minGrade != word(packet, 202) || position.maxGrade != f.maxGrade()) {
+        if (position == null || position.speed != speed || position.grade != grade
+                || position.minSpeed != minSpeed || position.maxSpeed != maxSpeed
+                || position.minGrade != minGrade || position.maxGrade != maxGrade) {
             latestOffer = null;
-            position = new Position(f.speed(), f.grade(), word(packet, 180), f.maxSpeed(), word(packet, 202), f.maxGrade());
+            position = new Position(speed, grade, minSpeed, maxSpeed, minGrade, maxGrade);
             stableSince = now;
         }
     }
+
+    synchronized boolean failed() { return closed; }
+    synchronized boolean pending() { return sent >= 0; }
+    synchronized void cancelOffer() { latestOffer = null; }
 
     private boolean ready(long now) {
         return !closed && unlocked && sent < 0 && position != null && now - stableSince >= 600
                 && now >= received && now - received < INTERVAL_LIMIT
                 && advanced >= 0 && now >= advanced && now - advanced < CLOCK_LIMIT;
+    }
+
+    // A display refresh never replaces the one offer a person is currently confirming.
+    synchronized Position available() {
+        return ready(clock.elapsedMs()) ? position : null;
     }
 
     synchronized Offer offer() {
@@ -166,11 +188,15 @@ final class AuroraGuard implements ControllerCallback.Interlocks {
         return latestOffer;
     }
 
+    synchronized boolean canApply(Offer offer, Step step, long now) {
+        return offer != null && step != null && ready(now) && offer == latestOffer
+                && position.equals(offer.position) && now >= offer.opened && now - offer.opened < CONFIRM_LIMIT
+                && position.allows(step);
+    }
+
     synchronized boolean apply(Offer offer, Step step) {
         long now = clock.elapsedMs();
-        if (offer == null || step == null || !ready(now) || offer != latestOffer
-                || !position.equals(offer.position) || now < offer.opened || now - offer.opened >= CONFIRM_LIMIT
-                || !position.allows(step)) return false;
+        if (!canApply(offer, step, now)) return false;
         int target = position.target(step);
         priorSpeed = position.speed();
         priorGrade = position.grade();

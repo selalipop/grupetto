@@ -6,6 +6,7 @@ import android.os.SystemClock;
 import android.provider.Settings;
 
 import org.afferfree.ControllerCallback.Aurora;
+import org.afferfree.protocol.AuroraStream;
 
 import java.io.IOException;
 import java.util.ArrayDeque;
@@ -151,19 +152,50 @@ public final class AuroraReader implements ControllerCallback.Listener, AutoClos
         }
     }
 
-    public record Sample(Aurora frame, long receivedMs) {
+    public record Sample(Aurora frame, long receivedMs, AuroraStream.Status usb) {
+        public Sample(Aurora frame, long receivedMs) {
+            this(frame, receivedMs, null);
+        }
+
+        static Sample fromUsb(AuroraStream.Reading r) {
+            return new Sample(new Aurora(0, 0, r.controllerTime(), -1, r.maxSpeed(), r.maxGrade(),
+                    r.speed(), r.grade(), r.targetSpeed(), r.targetGrade()), r.receivedMs(), r.status());
+        }
+
+        public String source() { return usb == null ? AURORA_STOCK : AURORA_USB; }
+
         public String summary() {
+            if (usb != null) return "Tread+ USB · SC " + usb.smartCard() + " / MCB " + usb.motorBoard()
+                    + " · packet " + usb.counter() + " · state " + usb.state() + " · RPM " + usb.rpm()
+                    + "\nRaw speed / grade " + frame.speed() + "/" + frame.grade()
+                    + " · targets " + frame.targetSpeed() + "/" + frame.targetGrade()
+                    + "\nKey " + usb.key() + " · stop " + usb.stop() + " · runner " + usb.present()
+                    + " · watchdog " + usb.watchdog() + " · warning " + usb.warning() + " · faults " + usb.faults();
             return frame.summary() + " · targets " + frame.targetSpeed() + "/" + frame.targetGrade()
                     + " · unit " + frame.unit() + " · provisional mph";
         }
 
         public void writeTo(Bundle b) {
             b.putString(MACHINE, TREAD_PLUS);
-            b.putString(SOURCE, AURORA_STOCK);
+            b.putString(SOURCE, source());
             b.putLong(RECEIVED_MS, receivedMs);
-            b.putInt(STOCK_VERSION, frame.version());
+            if (usb == null) {
+                b.putInt(STOCK_VERSION, frame.version());
+                b.putInt(SPEED_UNIT_RAW, frame.unit());
+            } else {
+                b.putInt(AURORA_SC, usb.smartCard());
+                b.putInt(AURORA_MCB, usb.motorBoard());
+                b.putInt(AURORA_STATE, usb.state());
+                b.putInt(AURORA_COUNT, usb.counter());
+                b.putInt(MOTOR_RPM, usb.rpm());
+                b.putInt(AURORA_KEY_RAW, usb.key());
+                b.putInt(AURORA_STOP_RAW, usb.stop());
+                b.putInt(PERSON_PRESENT, usb.present());
+                b.putInt(AURORA_WATCHDOG, usb.watchdog());
+                b.putInt(AURORA_WARNING, usb.warning());
+                b.putInt(AURORA_FAULTS, usb.faults());
+            }
             b.putLong(CONTROLLER_TIME, frame.packetTime());
-            b.putInt(SPEED_UNIT_RAW, frame.unit());
             b.putBoolean(SPEED_UNIT_CONFIRMED, false);
             b.putInt(SPEED_RAW, frame.speed());
             b.putInt(GRADE_RAW, frame.grade());
@@ -187,20 +219,35 @@ public final class AuroraReader implements ControllerCallback.Listener, AutoClos
         /** Validate the installed equipment service's data just as strictly as stock callbacks. */
         public static Sample fromBundle(Bundle b) {
             if (!isFresh(b) || !TREAD_PLUS.equals(b.getString(MACHINE))
-                    || !AURORA_STOCK.equals(b.getString(SOURCE))
                     || b.getBoolean(SPEED_UNIT_CONFIRMED, true)) return null;
+            boolean direct = AURORA_USB.equals(b.getString(SOURCE));
+            AuroraStream.Status status = null;
             int version = b.getInt(STOCK_VERSION);
-            if (!ControllerProbe.supported(Machine.AURORA, version)) return null;
-            Aurora frame = new Aurora(version, ControllerCallback.auroraFields(version),
+            if (direct) {
+                if (b.containsKey(STOCK_VERSION) || b.containsKey(SPEED_UNIT_RAW)
+                        || b.containsKey(TREAD_LOCKED) || b.containsKey(SAFETY_KEY)) return null;
+                status = new AuroraStream.Status(b.getInt(AURORA_SC, -1), b.getInt(AURORA_MCB, -1),
+                        b.getInt(AURORA_STATE, -1), b.getInt(AURORA_COUNT, -1), b.getInt(MOTOR_RPM, -1),
+                        b.getInt(AURORA_KEY_RAW, -1), b.getInt(AURORA_STOP_RAW, -1), b.getInt(PERSON_PRESENT, -1),
+                        b.getInt(AURORA_WATCHDOG, -1), b.getInt(AURORA_WARNING, -1), b.getInt(AURORA_FAULTS, -1));
+                if (!status.valid()) return null;
+            } else if (!AURORA_STOCK.equals(b.getString(SOURCE)) || b.containsKey(AURORA_SC)
+                    || !ControllerProbe.supported(Machine.AURORA, version)) return null;
+            Aurora frame = new Aurora(version, direct ? 0 : ControllerCallback.auroraFields(version),
                     b.getLong(CONTROLLER_TIME), b.getInt(SPEED_UNIT_RAW, -1),
                     maximum(b, MAX_SPEED_MPH), maximum(b, MAX_GRADE_PERCENT),
                     b.getInt(SPEED_RAW, -1), b.getInt(GRADE_RAW, -1),
                     b.getInt(TARGET_SPEED_RAW, -1), b.getInt(TARGET_GRADE_RAW, -1));
-            if (!plausible(frame) || frame.speed() / 10.0 != b.getDouble(SPEED_MPH, -1)
+            if (direct ? frame.packetTime() <= 0 || frame.packetTime() > 0xffffffffL
+                    || frame.maxSpeed() <= 0 || frame.maxGrade() <= 0
+                    || !within(frame.speed(), frame.targetSpeed(), frame.maxSpeed(), 125)
+                    || !within(frame.grade(), frame.targetGrade(), frame.maxGrade(), 150)
+                    : !plausible(frame)) return null;
+            if (frame.speed() / 10.0 != b.getDouble(SPEED_MPH, -1)
                     || frame.grade() / 10.0 != b.getDouble(GRADE_PERCENT, -1)
                     || frame.targetSpeed() / 10.0 != b.getDouble(TARGET_SPEED_MPH, -1)
                     || frame.targetGrade() / 10.0 != b.getDouble(TARGET_GRADE_PERCENT, -1)) return null;
-            return new Sample(frame, b.getLong(RECEIVED_MS));
+            return new Sample(frame, b.getLong(RECEIVED_MS), status);
         }
     }
 }

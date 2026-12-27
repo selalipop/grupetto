@@ -9,8 +9,10 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -19,16 +21,60 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeout
 import org.afferfree.AuroraReader
+import org.afferfree.AuroraUsb
 import org.afferfree.EquipmentEvent
 import org.afferfree.Machine
 import org.afferfree.Reading
 import org.afferfree.client.AfferFree
 
-/** Both routes depend on the same confirmed platform. A tablet model or USB ID is insufficient. */
+/** Keep one worker for the lifetime of the USB session, including cancellation during acquisition. */
+internal interface DirectAurora {
+    val readings: Flow<Reading>
+    val result: String?
+    val permissionMissing: Boolean get() = false
+    fun occupied(): Boolean
+    fun foreground(shown: Boolean): Boolean
+    fun end() {}
+}
+
+private class G700Reader(context: Context) : DirectAurora {
+    private val usb = AuroraUsb(context)
+    override val result get() = usb.result()
+    override val permissionMissing get() = usb.permissionMissing()
+    override fun occupied() = AuroraUsb.occupied()
+    override fun foreground(shown: Boolean) = usb.foreground(shown)
+    override fun end() = usb.end()
+    override val readings = flow {
+        var session: AuroraUsb.Session? = null
+        try {
+            val link = runInterruptible { usb.open()?.also { session = it } } ?: return@flow
+            while (currentCoroutineContext().isActive) {
+                emit(runInterruptible { link.next() }.reading())
+            }
+        } finally {
+            session?.close()
+        }
+    }
+}
+
+/** All routes depend on the same confirmed platform. A tablet model or USB ID is insufficient. */
 internal class AuroraTelemetry(
-    val preferInstalled: Boolean, val confirmed: Flow<Boolean>, val stock: Flow<Reading>,
+    val preferInstalled: Boolean, confirmed: Flow<Boolean>, val stock: Flow<Reading>,
     val metrics: LiveTreadMetrics? = null,
-)
+    val usb: DirectAurora? = null,
+) {
+    private val launched = MutableStateFlow(0L)
+    val confirmed = if (usb == null) confirmed else confirmed.combine(launched) { identified, _ -> identified }
+    val canOpenUsb get() = launched.value != 0L
+
+    fun foreground(shown: Boolean) {
+        val reader = usb ?: return
+        // A denial can leave a fallback subscribed indefinitely. Retry it on a new visit,
+        // without restarting an already live stream on an ordinary resume.
+        val retryPermission = shown && reader.permissionMissing
+        if (reader.foreground(shown) && (!canOpenUsb || retryPermission)) launched.value++
+    }
+}
 
 internal fun Context.auroraTelemetry(preferInstalled: Boolean): AuroraTelemetry {
     val changes = callbackFlow {
@@ -52,7 +98,7 @@ internal fun Context.auroraTelemetry(preferInstalled: Boolean): AuroraTelemetry 
             }
         }
     }
-    return AuroraTelemetry(preferInstalled, changes, readings, LiveTreadMetrics(applicationContext))
+    return AuroraTelemetry(preferInstalled, changes, readings, LiveTreadMetrics(applicationContext), G700Reader(this))
 }
 
 // Allow cold startup, then expire against the original receipt time even when Binder was busy.

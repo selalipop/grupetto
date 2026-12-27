@@ -28,7 +28,8 @@ public class UsbPortTest {
         final List<byte[]> writes = new ArrayList<>();
         final ArrayDeque<byte[]> packets = new ArrayDeque<>();
         int busy = -1, codingResult = 7, stateResult, shortWrite = -1, closes;
-        boolean ftdi, emptyAtDeadline;
+        boolean ftdi, emptyAtDeadline, aurora;
+        int divisor;
 
         void enqueue(byte[] frame) {
             for (int i = 0; i < frame.length; i += 64) {
@@ -37,7 +38,7 @@ public class UsbPortTest {
         }
 
         @Override public boolean claim(int id, boolean force) {
-            assertTrue(force);
+            assertEquals(!aurora, force);
             claimed.add(id);
             return id != busy;
         }
@@ -48,6 +49,7 @@ public class UsbPortTest {
             assertEquals(0, index);
             if (ftdi) {
                 assertEquals(0x40, type);
+                if (request == 3) divisor = value;
                 return 0;
             }
             assertEquals(0x21, type);
@@ -84,6 +86,130 @@ public class UsbPortTest {
 
         @Override public void release(int id) { released.add(id); }
         @Override public void close() { closes++; }
+    }
+
+    private UsbPort aurora() throws IOException {
+        io.aurora = io.ftdi = true;
+        return new UsbPort(Machine.AURORA, new UsbPort.Layout(-1, 0, 0x81, 1, 64), io);
+    }
+
+    @Test public void auroraBridgeIsSpecificAndDoesNotReclassifyBikeAdapters() {
+        assertTrue(AuroraUsb.g700("G700", "board"));
+        assertTrue(AuroraUsb.g700("unknown", "g700"));
+        assertFalse(AuroraUsb.g700("development-g700", null));
+        assertTrue(AuroraUsb.bridge(0x0403, 0x6015));
+        assertFalse(AuroraUsb.bridge(0x0403, 0x6001));
+        assertFalse(AuroraUsb.bridge(0x317e, 0xa00c));
+        assertFalse(AuroraUsb.bridge(0x0e8d, 0x7961));
+        assertEquals(Machine.BIKE, Machine.usb(0x0403, 0x6015));
+    }
+
+    @Test public void deniedAuroraUsbPermissionRetriesOnceOnTheNextForegroundVisit() {
+        AuroraUsb.Ownership owner = new AuroraUsb.Ownership();
+        assertFalse(owner.prompt(false, 8));
+        owner.opened();
+        assertTrue(owner.prompt(true, 8));
+        assertTrue(owner.permissionMissing());
+        for (int i = 0; i < 10; i++) assertFalse(owner.prompt(true, 8));
+        assertFalse(owner.prompt(false, 8));
+        owner.opened();
+        assertFalse(owner.permissionMissing());
+        assertTrue(owner.prompt(true, 8));
+        assertFalse(owner.prompt(true, 8));
+        owner.granted();
+        assertFalse(owner.permissionMissing());
+        assertFalse(owner.prompt(true, 8));
+        assertTrue(owner.prompt(true, 9));
+        owner.live();
+        owner.opened();
+        assertTrue(owner.active);
+        assertFalse(owner.prompt(false, 9));
+        assertFalse(org.afferfree.protocol.AuroraHandoff.first(true, true, owner.active, 2, 1));
+    }
+
+    @Test public void auroraOnlyRequestsStockReleaseOnLaunchOrRecoveryAndBoundsRetries() {
+        AuroraUsb.Ownership owner = new AuroraUsb.Ownership();
+        assertFalse(owner.request(false, 3006002, 0));
+        for (int version : new int[]{0, 3000001, 3004001, 3006003}) {
+            assertFalse(owner.request(true, version, 0));
+        }
+        assertTrue(owner.request(true, 3006002, 100));
+        assertFalse(owner.request(true, 3006002, 100000)); // No service stop loop while USB remains busy.
+        owner.live();
+        assertFalse(owner.request(false, 3006002, 200));
+        assertTrue(owner.request(false, 3006002, 30100));
+        assertFalse(org.afferfree.protocol.AuroraHandoff.first(true, true, owner.active, 2, 1));
+        owner.live();
+        assertTrue(owner.request(false, 3006002, 60100));
+        assertFalse(org.afferfree.protocol.AuroraHandoff.first(true, false, owner.active, 2, 1));
+    }
+
+    @Test public void auroraUsesNonForcedFtdiClaimAndOnlyOneFixedStartupStop() throws Exception {
+        try (UsbPort port = aurora()) {
+            assertEquals(Arrays.asList(0), io.claimed);
+            assertEquals(Arrays.asList(2, 3, 4), io.controls);
+            assertEquals(0xc034, io.divisor);
+            io.packets.add(new byte[]{1, 0});
+            io.packets.add(new byte[]{1, 0, (byte) 0xaa, 7, 6});
+            byte[] buffer = new byte[64];
+            assertEquals(3, port.read(buffer, 100));
+            assertArrayEquals(new byte[]{(byte) 0xaa, 7, 6}, Arrays.copyOf(buffer, 3));
+            assertThrows(IOException.class, () -> port.write(new byte[]{0}));
+            assertTrue(io.writes.isEmpty());
+            port.stopAuroraOnce();
+            assertThrows(IOException.class, port::stopAuroraOnce);
+            assertEquals(1, io.writes.size());
+            assertArrayEquals(new byte[]{(byte) 0xaa, 0, (byte) 0xac, 0, 2, 0, 0}, io.writes.get(0));
+            io.packets.add(new byte[]{1, 8, 0});
+            assertThrows(IOException.class, () -> port.read(buffer, 100));
+        }
+        assertEquals(Arrays.asList(0), io.released);
+        assertEquals(1, io.closes);
+    }
+
+    @Test public void consoleWritesAreTypedBoundedAndNeverRetried() throws Exception {
+        UsbPort port = aurora();
+        AuroraConsole.Command lock = new AuroraConsole.Command(AuroraConsole.Kind.LOCK, 255);
+        try (port) {
+            port.applyAurora(lock);
+            port.applyAurora(new AuroraConsole.Command(AuroraConsole.Kind.UNLOCK, 1));
+            port.applyAurora(new AuroraConsole.Command(AuroraConsole.Kind.KEEP_ALIVE, 1));
+            port.applyAurora(new AuroraConsole.Command(AuroraConsole.Kind.SPEED, 31));
+            port.applyAurora(new AuroraConsole.Command(AuroraConsole.Kind.GRADE, 25));
+            assertArrayEquals(new byte[]{-86, 0, -42, 0, 1, -1}, io.writes.get(0));
+            assertArrayEquals(new byte[]{-86, 0, -42, 0, 1, 1}, io.writes.get(1));
+            assertArrayEquals(io.writes.get(1), io.writes.get(2));
+            assertArrayEquals(new byte[]{-86, 0, -84, 0, 2, 0, 31}, io.writes.get(3));
+            assertArrayEquals(new byte[]{-86, 0, -62, 0, 2, 0, 25}, io.writes.get(4));
+            for (AuroraConsole.Kind kind : AuroraConsole.Kind.values()) {
+                assertThrows(IOException.class, () -> port.applyAurora(new AuroraConsole.Command(kind, -1)));
+                assertThrows(IOException.class, () -> port.applyAurora(new AuroraConsole.Command(kind, 256)));
+            }
+            assertThrows(IOException.class, () -> port.applyAurora(new AuroraConsole.Command(AuroraConsole.Kind.SPEED, 0)));
+            assertThrows(IOException.class, () -> port.applyAurora(new AuroraConsole.Command(AuroraConsole.Kind.SPEED, 126)));
+            assertThrows(IOException.class, () -> port.applyAurora(new AuroraConsole.Command(AuroraConsole.Kind.GRADE, 151)));
+            assertThrows(IOException.class, () -> port.write(io.writes.get(1)));
+            io.shortWrite = 2;
+            assertThrows(IOException.class, () -> port.applyAurora(lock));
+        }
+        assertThrows(IOException.class, () -> port.applyAurora(lock));
+        assertEquals(6, io.writes.size());
+    }
+
+    @Test public void busyBridgeAndShortStartupWriteCannotQueueOrForceAnything() throws Exception {
+        io.busy = 0;
+        assertThrows(UsbPort.Busy.class, this::aurora);
+        assertTrue(io.controls.isEmpty());
+        assertTrue(io.writes.isEmpty());
+        assertTrue(io.released.isEmpty());
+        assertEquals(1, io.closes);
+        io.busy = -1;
+        io.shortWrite = 3;
+        try (UsbPort port = aurora()) {
+            assertThrows(IOException.class, port::stopAuroraOnce);
+            assertThrows(IOException.class, port::stopAuroraOnce);
+            assertEquals(1, io.writes.size());
+        }
     }
 
     private UsbPort open() throws IOException {

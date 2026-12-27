@@ -295,6 +295,7 @@ internal suspend fun GrupettoApplication.generateBikeReport(
         ) + if (diagnostic != null) listOf(
             "Reader" to if (aurora && status?.treadMetrics == true)
                 "Read only · " + if (status.provider == EquipmentProvider.Installed) "AfferFree via MetricsService" else "MetricsService"
+                else if (aurora && status?.auroraUsbStatus != null) "Tread+ USB · ${status.auroraUsbStatus}"
                 else if (aurora && status?.localAuroraSteps == true) "Affernet · local adjustments require safety checks"
                 else if (aurora && equipment?.liveAurora == true && status?.connected == true)
                 "Read only · ${status.provider?.label ?: mode} · provisional mph · estimated power"
@@ -355,7 +356,8 @@ internal suspend fun GrupettoApplication.generateBikeReport(
                 add("Callback $observation")
             }
             captured?.let { add("Affernet ${it.affernet}") }
-            add(if (aurora) "Reader Leave Affernet running. Compare units with the console. No USB access needed."
+            captured?.usb?.let { add("Tread+ USB $it") }
+            add(if (aurora) "Reader Compare units with the console. Use the physical stop for emergencies."
                 else "Reader Diagnostics only. Leave USB permissions and Peloton services unchanged.")
         } else recentBikeMessages()
         val checks = if (controller != null) listOf(
