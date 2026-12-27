@@ -162,9 +162,10 @@ details, Sim behavior, limits, and hardware validation still needed.
   the platform setting or, if that setting is blank, over USB.
   Pair **indoor trainer 4** on your head unit to set target watts (25–1000 W),
   resistance (0–100%), or simulated grade. Turning ANT+ off releases trainer control.
-- **Auto-start on boot** is opt-in and requires permission to draw over other
-  apps. For automatic heart-rate reconnection after boot, allow background
-  location when Android requests it and keep the saved monitor nearby.
+- Turn on **Start with the tablet** under **Advanced settings → Overlay & startup**
+  to launch Grupetto on boot. This requires permission to draw over other apps.
+  For automatic heart-rate reconnection after boot, allow background location
+  when Android requests it and keep the saved monitor nearby.
 - Heart-rate values and graph segments use the configured five zone colors.
   Default boundaries are 108, 126, 144, and 162 bpm; adjust them in heart-rate
   settings for your own zones.
@@ -179,8 +180,13 @@ details, Sim behavior, limits, and hardware validation still needed.
 - The overlay starts expanded on first use. It remembers the edge, position, and minimized or
   expanded state you last chose, including after an idle restart.
 
-  Pressing and holding on power graph will shrink it, and the overlay be dragged around the screen
-  to position it:
+- **Status chip** is off by default. Turn it on under **Show on the overlay** to see connection
+  status alongside your metrics. The chip moves, minimizes and hides with the overlay.
+  In **Advanced settings → Overlay & startup**, choose the overall badge, equipment status,
+  Bluetooth, Wi-Fi (DirCon), ANT+ on supported bikes, connected app counts and heart rate.
+  Hiding an indicator leaves the connection and the main heart-rate card unchanged.
+
+- Hold the power graph to shrink it. Drag the overlay to position it.
 
 <p align="center">
 <img width="400" alt="Example of Dragging Overlay" src="https://user-images.githubusercontent.com/17497673/192136764-2f351135-366c-467d-a78d-b5f15de93aee.gif">
@@ -197,9 +203,9 @@ details, Sim behavior, limits, and hardware validation still needed.
 <img width="270" alt="Minimized Mode Static" src="https://user-images.githubusercontent.com/17497673/192137073-55c4ee53-0897-478e-9e20-18bdf08f2018.png">
 </p>
 
-- The timer can only be controlled in _expanded_ mode. Click once on the timer to start it. Click
-  again to pause, and hold down for 3 seconds to restart it. There is a configuration option on the
-  main screen to show or hide the timer when minimized
+- The timer starts when you move. Tap it to pause or resume and hold it to reset. **Timer when minimized**
+  under **Show on the overlay** controls its visibility. To keep the timer running when you
+  stop moving, turn off **Auto-pause timer** under **Advanced settings → Overlay & startup**.
 
 <p align="center">
 <img width="270" alt="Shows Timer Operation" src="https://user-images.githubusercontent.com/17497673/192137306-66e1d0c9-12a5-49d3-8b2b-6fc2ee4c8d61.gif">

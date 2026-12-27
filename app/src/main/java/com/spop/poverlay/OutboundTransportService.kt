@@ -8,7 +8,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.content.res.Configuration
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -20,16 +19,13 @@ import com.spop.poverlay.sensor.heartrate.HeartRateManager
 import com.spop.poverlay.util.LifecycleEnabledService
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import timber.log.Timber
 
 /**
  * Foreground service that keeps outbound bike transports (BLE FTMS, DirCon, ANT+) alive when the
- * rider runs Grupetto without starting the full metrics overlay, and optionally hosts the movable,
- * collapsible floating status chip when overlay permission is granted.
+ * rider runs Grupetto without showing the metrics overlay.
  *
  * Without a foreground service, Android drops the process into the cached background bucket
  * (adj 900+) once MainActivity leaves foreground and kills it after ~5 minutes for background CPU
@@ -45,8 +41,7 @@ class OutboundTransportService : LifecycleEnabledService() {
         private const val WakeLockTimeoutMs = 15 * 60_000L
         private const val WakeLockRenewIntervalMs = 10 * 60_000L
 
-        private val mutableIsRunning = MutableStateFlow(false)
-        val isRunning = mutableIsRunning.asStateFlow()
+        @Volatile private var isRunning = false
 
         internal fun shouldRun(
             bleActive: Boolean,
@@ -121,7 +116,7 @@ class OutboundTransportService : LifecycleEnabledService() {
                 } catch (e: SecurityException) {
                     Timber.w(e, "Headless transport foreground service permission unavailable")
                 }
-            } else if (mutableIsRunning.value) {
+            } else if (isRunning) {
                 appContext.stopService(serviceIntent)
             }
         }
@@ -138,7 +133,7 @@ class OutboundTransportService : LifecycleEnabledService() {
             stopSelf()
             return
         }
-        mutableIsRunning.value = true
+        isRunning = true
         val notifications = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             notifications.createNotificationChannel(
@@ -159,13 +154,11 @@ class OutboundTransportService : LifecycleEnabledService() {
             app.powerMeterManager.start()
         }
         acquireWakeLock()
-        app.statusChipHost.ensureStarted()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val app = application as GrupettoApplication
         if (app.sensorInterface.diagnosticsOnly) return START_NOT_STICKY
-        app.statusChipHost.refreshPermissions()
         val state = readDesiredTransportState()
         if (!shouldRun(
                 bleActive = state.bleActive,
@@ -190,16 +183,10 @@ class OutboundTransportService : LifecycleEnabledService() {
             return START_NOT_STICKY
         }
 
-        app.statusChipHost.ensureStarted()
         postForegroundNotification(
             notificationText(state.bleActive, state.dirConEnabled, state.antActive)
         )
         return START_STICKY
-    }
-
-    override fun onConfigurationChanged(newConfig: Configuration) {
-        super.onConfigurationChanged(newConfig)
-        (application as? GrupettoApplication)?.statusChipHost?.refreshBounds()
     }
 
     private fun postForegroundNotification(text: String) {
@@ -216,8 +203,7 @@ class OutboundTransportService : LifecycleEnabledService() {
     }
 
     override fun onDestroy() {
-        mutableIsRunning.value = false
-        (application as? GrupettoApplication)?.statusChipHost?.scheduleStopIfIdle()
+        isRunning = false
         wakeLockRenewJob?.cancel()
         wakeLockRenewJob = null
         wakeLock?.let { if (it.isHeld) it.release() }

@@ -1,15 +1,15 @@
 package com.spop.poverlay.overlay
 
 import androidx.compose.runtime.Immutable
+import com.spop.poverlay.StatusChipItem
 import com.spop.poverlay.antplus.AntPlusStatus
 import com.spop.poverlay.ble.BleTransportState
 import com.spop.poverlay.ble.BleTransportStatus
 import com.spop.poverlay.dircon.DirConStatus
 import com.spop.poverlay.sensor.interfaces.EquipmentStatus
-import kotlin.math.roundToInt
 
 /**
- * Rider-facing status severity for the floating Grupetto status chip and collapsed G badge.
+ * Rider-facing status severity for the overlay's status chip.
  *
  * Design rule: green ([Connected]) means an app or watch is actually receiving data.
  * Healthy-but-idle broadcasting with zero clients is neutral [Ready], never falsely green.
@@ -25,13 +25,12 @@ enum class ChipSeverity {
     Error,
 }
 
-enum class StatusChipIcon {
-    Bike,
-    Tread,
-    Bluetooth,
-    HeartRate,
-    Wifi,
-    AntPlus,
+enum class StatusChipIcon(val item: StatusChipItem) {
+    Bike(StatusChipItem.Equipment),
+    Tread(StatusChipItem.Equipment),
+    Bluetooth(StatusChipItem.Bluetooth),
+    Wifi(StatusChipItem.Wifi),
+    AntPlus(StatusChipItem.AntPlus),
 }
 
 @Immutable
@@ -137,14 +136,14 @@ internal fun buildStatusChipSnapshot(
     }
 
     // HR errors escalate the overall badge to Error, while an unworn/searching optional HR strap
-    // stays amber in the expanded chip without forcing the collapsed G badge amber.
+    // stays amber in the chip without forcing the G badge amber.
     val hasError = bikeSeverity == ChipSeverity.Error ||
         radios.any { it.severity == ChipSeverity.Error } ||
         heartRate?.severity == ChipSeverity.Error
     val hasWaiting = bikeSeverity == ChipSeverity.Waiting ||
         radios.any { it.severity == ChipSeverity.Waiting }
 
-    // Overall collapsed G priority: Error > Waiting > Connected (bike live + 1+ receiver) > Ready.
+    // Overall priority: Error > Waiting > Connected (bike live + 1+ receiver) > Ready.
     val overall = when {
         hasError -> ChipSeverity.Error
         hasWaiting -> ChipSeverity.Waiting
@@ -161,75 +160,4 @@ internal fun buildStatusChipSnapshot(
         heartRate = heartRate,
         overall = overall,
     )
-}
-
-internal data class ChipWindowBounds(val x: Int, val y: Int)
-
-internal object StatusChipPosition {
-    /**
-     * Converts normalized screen center fractions into clamped top-left window coordinates.
-     * Both X and Y track the window center so collapsing and expanding stay anchored dead-center
-     * over the chip's location without vertical or horizontal drift.
-     */
-    fun computeWindowPosition(
-        screenWidthPx: Int,
-        screenHeightPx: Int,
-        chipWidthPx: Int,
-        chipHeightPx: Int,
-        centerXFraction: Float,
-        centerYFraction: Float?,
-        defaultTopMarginPx: Int,
-    ): ChipWindowBounds {
-        val safeScreenW = screenWidthPx.coerceAtLeast(0)
-        val safeScreenH = screenHeightPx.coerceAtLeast(0)
-        val safeChipW = chipWidthPx.coerceAtLeast(0)
-        val safeChipH = chipHeightPx.coerceAtLeast(0)
-        val maxX = (safeScreenW - safeChipW).coerceAtLeast(0)
-        val maxY = (safeScreenH - safeChipH).coerceAtLeast(0)
-        val normX = centerXFraction.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f
-        val x = (normX * safeScreenW - safeChipW / 2f).roundToInt().coerceIn(0, maxX)
-        val y = if (centerYFraction == null || !centerYFraction.isFinite()) {
-            defaultTopMarginPx.coerceIn(0, maxY)
-        } else {
-            (centerYFraction.coerceIn(0f, 1f) * safeScreenH - safeChipH / 2f)
-                .roundToInt()
-                .coerceIn(0, maxY)
-        }
-        return ChipWindowBounds(x = x, y = y)
-    }
-
-    fun clampDragPosition(
-        targetX: Int,
-        targetY: Int,
-        screenWidthPx: Int,
-        screenHeightPx: Int,
-        chipWidthPx: Int,
-        chipHeightPx: Int,
-    ): ChipWindowBounds {
-        val maxX = (screenWidthPx.coerceAtLeast(0) - chipWidthPx.coerceAtLeast(0)).coerceAtLeast(0)
-        val maxY = (screenHeightPx.coerceAtLeast(0) - chipHeightPx.coerceAtLeast(0)).coerceAtLeast(0)
-        return ChipWindowBounds(
-            x = targetX.coerceIn(0, maxX),
-            y = targetY.coerceIn(0, maxY),
-        )
-    }
-
-    fun toSavedFractions(
-        x: Int,
-        y: Int,
-        screenWidthPx: Int,
-        screenHeightPx: Int,
-        chipWidthPx: Int,
-        chipHeightPx: Int,
-    ): Pair<Float, Float> {
-        val safeScreenW = screenWidthPx.coerceAtLeast(0)
-        val safeScreenH = screenHeightPx.coerceAtLeast(0)
-        val centerXFraction = if (safeScreenW > 0) {
-            ((x + chipWidthPx.coerceAtLeast(0) / 2f) / safeScreenW).coerceIn(0f, 1f)
-        } else 0.5f
-        val centerYFraction = if (safeScreenH > 0) {
-            ((y + chipHeightPx.coerceAtLeast(0) / 2f) / safeScreenH).coerceIn(0f, 1f)
-        } else 0f
-        return centerXFraction to centerYFraction
-    }
 }

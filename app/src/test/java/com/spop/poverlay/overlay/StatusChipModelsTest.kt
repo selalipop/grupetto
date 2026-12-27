@@ -54,7 +54,7 @@ class StatusChipModelsTest {
     )
 
     @Test
-    fun `live bike shows emerald Bike check while overall collapsed G stays neutral Ready with zero linked receivers`() {
+    fun `live bike shows emerald Bike check while overall G stays neutral Ready with zero linked receivers`() {
         val result = snapshot()
         assertEquals(ChipSeverity.Ready, result.overall)
         assertEquals("Bike ✓", result.bikeLabel)
@@ -195,7 +195,7 @@ class StatusChipModelsTest {
     }
 
     @Test
-    fun `chest strap alone never turns collapsed G green when zero receivers are connected`() {
+    fun `chest strap alone never turns the G green when zero receivers are connected`() {
         val result = snapshot(hrBpm = 135, hrConnected = true)
         assertEquals(ChipSeverity.Ready, result.overall)
         assertEquals(0, result.connectedCount)
@@ -244,104 +244,5 @@ class StatusChipModelsTest {
         assertEquals(0, result.connectedCount)
         assertEquals(listOf(StatusChipRadio(StatusChipIcon.AntPlus, "ANT+", ChipSeverity.Ready)), result.radios)
         assertEquals(ChipSeverity.Ready, result.overall)
-    }
-
-    @Test
-    fun `position math centers horizontally near top by default`() {
-        val bounds = StatusChipPosition.computeWindowPosition(
-            screenWidthPx = 1920,
-            screenHeightPx = 1080,
-            chipWidthPx = 280,
-            chipHeightPx = 52,
-            centerXFraction = 0.5f,
-            centerYFraction = null,
-            defaultTopMarginPx = 16,
-        )
-        assertEquals(820, bounds.x)
-        assertEquals(16, bounds.y)
-    }
-
-    @Test
-    fun `position math anchors dead-center on both X and Y across collapse and expand`() {
-        val (savedX, savedY) = StatusChipPosition.toSavedFractions(
-            x = 800,
-            y = 300,
-            screenWidthPx = 1920,
-            screenHeightPx = 1080,
-            chipWidthPx = 300,
-            chipHeightPx = 52,
-        )
-        val collapsed = StatusChipPosition.computeWindowPosition(
-            screenWidthPx = 1920,
-            screenHeightPx = 1080,
-            chipWidthPx = 52,
-            chipHeightPx = 52,
-            centerXFraction = savedX,
-            centerYFraction = savedY,
-            defaultTopMarginPx = 16,
-        )
-        assertEquals(924, collapsed.x)
-        assertEquals(300, collapsed.y)
-
-        val expanded = StatusChipPosition.computeWindowPosition(
-            screenWidthPx = 1920,
-            screenHeightPx = 1080,
-            chipWidthPx = 300,
-            chipHeightPx = 52,
-            centerXFraction = savedX,
-            centerYFraction = savedY,
-            defaultTopMarginPx = 16,
-        )
-        assertEquals(800, expanded.x)
-        assertEquals(300, expanded.y)
-    }
-
-    @Test
-    fun `position math clamps expanded chip at right edge and collapses over visible center`() {
-        val (visibleCenterX, visibleCenterY) = StatusChipPosition.toSavedFractions(
-            x = 1620,
-            y = 200,
-            screenWidthPx = 1920,
-            screenHeightPx = 1080,
-            chipWidthPx = 300,
-            chipHeightPx = 52,
-        )
-        val collapsed = StatusChipPosition.computeWindowPosition(
-            screenWidthPx = 1920,
-            screenHeightPx = 1080,
-            chipWidthPx = 52,
-            chipHeightPx = 52,
-            centerXFraction = visibleCenterX,
-            centerYFraction = visibleCenterY,
-            defaultTopMarginPx = 16,
-        )
-        assertEquals(1744, collapsed.x)
-        assertEquals(200, collapsed.y)
-    }
-
-    @Test
-    fun `position math handles NaN and out-of-bounds values safely`() {
-        val bounds = StatusChipPosition.computeWindowPosition(
-            screenWidthPx = 1920,
-            screenHeightPx = 1080,
-            chipWidthPx = 200,
-            chipHeightPx = 52,
-            centerXFraction = Float.NaN,
-            centerYFraction = Float.NaN,
-            defaultTopMarginPx = 12,
-        )
-        assertEquals(860, bounds.x)
-        assertEquals(12, bounds.y)
-
-        val clamped = StatusChipPosition.clampDragPosition(
-            targetX = -50,
-            targetY = 5000,
-            screenWidthPx = 1920,
-            screenHeightPx = 1080,
-            chipWidthPx = 200,
-            chipHeightPx = 52,
-        )
-        assertEquals(0, clamped.x)
-        assertEquals(1028, clamped.y)
     }
 }

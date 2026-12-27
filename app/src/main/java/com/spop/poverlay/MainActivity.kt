@@ -165,7 +165,6 @@ class MainActivity : ComponentActivity() {
 
         CoroutineScope(Dispatchers.Main).launch {
             // Explicitly stop long-running components before closing the task so Android won't revive it.
-            (application as GrupettoApplication).statusChipHost.stop()
             stopService(Intent(this@MainActivity, OverlayService::class.java))
             stopService(Intent(this@MainActivity, OutboundTransportService::class.java))
             HeartRateManager.stop()

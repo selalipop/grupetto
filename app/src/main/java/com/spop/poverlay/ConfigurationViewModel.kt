@@ -144,6 +144,8 @@ class ConfigurationViewModel(
         get() = configurationRepository.autoPauseTimer
     val overlayItems get() = configurationRepository.overlayItems
     fun setOverlayItem(item: OverlayItem, shown: Boolean) = configurationRepository.setOverlayItem(item, shown)
+    val statusChipItems get() = configurationRepository.statusChipItems
+    fun setStatusChipItem(item: StatusChipItem, shown: Boolean) = configurationRepository.setStatusChipItem(item, shown)
 
     internal val appearance get() = configurationRepository.appearance
     fun setGreyscale(enabled: Boolean) = configurationRepository.setGreyscale(enabled)
@@ -542,7 +544,7 @@ class ConfigurationViewModel(
         ContextCompat.startForegroundService(getApplication(), Intent(getApplication(), OverlayService::class.java))
     }
 
-    /** Hide the overlay while keeping headless transports and the floating status badge running. */
+    /** Hide the overlay while keeping headless transports running. */
     fun stopOverlay() {
         Timber.i("Stopping overlay service")
         OverlayService.markStopping()
