@@ -8,20 +8,46 @@ Only the former belongs to Aurora. Live readings require an explicit
 `aurora` or `aurora-refresh` platform. Aurora Refresh USB `317e:a008` alone
 allows diagnostics. An FTDI adapter alone cannot identify a Tread+.
 
-* **Automatic** tries Affernet, then Workout Services (MetricsService), then
-  a compatible installation of AfferFree.
-* **Prefer AfferFree** tries the compatible installed service first, followed
-  by Affernet and MetricsService. Compatibility requires the equipment service
-  to advertise `org.afferfree.AURORA_TELEMETRY` and Android to grant Grupetto
-  access. AfferFree 0.3.3 lacks that capability. AfferFree 0.3.4 can be
-  running while access is denied. In either case Grupetto can still use
-  MetricsService directly. Leave the installed apps and permissions in place.
+* **Automatic** follows the current AfferFree USB owner if one exists.
+  Otherwise it tries eligible G700 USB, Affernet, MetricsService and
+  compatible installed AfferFree in turn.
+* **Prefer AfferFree** tries the compatible installed app first, then the
+  built-in readers. A compatible app advertises
+  `org.afferfree.AURORA_TELEMETRY` and grants access to Grupetto.
 
-Both modes leave Affernet running. Grupetto releases each subscription before
-switching providers, retries with backoff and clears the display on disconnect.
-It never opens a Tread+ serial port, asks for USB access, starts SensorData,
-starts a workout or changes Tread Lock. The automatic overlay and broadcasting
-stay off.
+Grupetto releases each subscription before switching providers, retries with
+backoff and clears the display on disconnect. The Tread+ path never starts
+SensorData, a workout, the automatic overlay or a broadcast.
+
+### Automatic G700 USB handoff
+
+**Open the app only with the belt stopped and the deck clear.** On a confirmed
+Aurora G700 with a single matching FTDI adapter (`0403:6015`), Android may ask
+for USB access. A foreground launch starts setup automatically. Boot, a report
+and an equipment API subscription cannot initiate a takeover.
+
+On Affernet 3.6.2 the app requests a stop of the stock service. Android 13 and
+earlier also allow a background process cleanup request. Bound system clients
+can keep the port busy. The app requires an exclusive USB claim, leaves any
+kernel driver attached and requests that Android restart Affernet after release
+if Android accepted the stop. If access fails, look for the USB result and the
+fallback provider. Reopen Peloton if its service does not return.
+
+The reader checks framing, checksum, limits, packet sequence and controller
+time before accepting a stream. A gap of 750 ms or a frozen clock ends the
+connection. The report separates actual speed and grade from their targets.
+Raw key, stop, runner, watchdog and fault values are observations. They cannot
+authorize an unlock or a motion command.
+
+After the first successful handoff from Affernet, a verified smart card 107
+and motor board 86 can receive one fixed zero-speed request. The app records
+the attempt per app and tablet boot before sending. It checks subsequent
+target speed, actual speed and motor RPM for zero. A short transfer, missing
+confirmation or maintenance reconnect never retries the request. No USB
+command starts the belt, changes incline, clears a lock or services a watchdog.
+Use the physical stop for emergencies. Hardware validation is pending.
+
+### Reading the diagnostics
 
 On a confirmed Tread+ the app opens **Advanced settings → Diagnostics** without
 asking for overlay, Bluetooth or background permissions.
@@ -223,7 +249,7 @@ If you dismissed the prompt or started with the overlay alone, tap
 
 For other equipment, use **Request USB access** in Diagnostics when prompted.
 Grant access only to your equipment or its dedicated adapter. A permitted
-adapter takes priority when the reader opens. Tread+ uses Affernet or Workout Services through Android callbacks.
+adapter takes priority when the reader opens. Tread+ uses the separate [Aurora reader](#tread-aurora).
 Row and Phoenix have diagnostics only.
 Disconnecting disarms trainer control. Reconnecting never replays a target.
 

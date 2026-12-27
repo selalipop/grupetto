@@ -34,6 +34,17 @@ public final class AfferFree {
     public static final String METRICS_INCLINE_UNIT = "metricsInclineUnit";
     public static final String METRICS_UPDATES = "metricsUpdates"; // long, within this subscription
     public static final String AURORA_STOCK = "aurora_stock";
+    public static final String AURORA_USB = "aurora_usb";
+    // Read-only controller observations. No stock unit flag, unlock state or control capability is implied.
+    public static final String AURORA_SC = "auroraSc";
+    public static final String AURORA_MCB = "auroraMcb";
+    public static final String AURORA_STATE = "auroraState";
+    public static final String AURORA_COUNT = "auroraCount";
+    public static final String AURORA_KEY_RAW = "auroraKeyRaw";
+    public static final String AURORA_STOP_RAW = "auroraStopRaw";
+    public static final String AURORA_WATCHDOG = "auroraWatchdog";
+    public static final String AURORA_WARNING = "auroraWarning";
+    public static final String AURORA_FAULTS = "auroraFaults";
     public static final String STOCK_VERSION = "stockVersion"; // int
     public static final String CONTROLLER_TIME = "controllerTime"; // long, source clock, never wall time
     public static final String SPEED_UNIT_RAW = "speedUnitRaw"; // int, zero may be unset
@@ -84,6 +95,7 @@ public final class AfferFree {
     public static final String MOTOR_RPM = "motorRpm"; // int, Tread
 
     public static long maxAgeMs(String source) {
+        if (AURORA_USB.equals(source)) return 750L;
         if (AURORA_STOCK.equals(source)) return AURORA_MAX_AGE_MS;
         if (METRICS_SERVICE.equals(source)) return METRICS_MAX_AGE_MS;
         return SENSOR_DATA.equals(source) ? SENSOR_DATA_MAX_AGE_MS : MAX_AGE_MS;

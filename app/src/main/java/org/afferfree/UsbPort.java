@@ -33,6 +33,7 @@ final class UsbPort implements Transport {
     private final Machine machine;
     final int productId;
     private boolean controlClaimed, dataClaimed;
+    private boolean startupStopSent;
 
     static UsbDevice find(UsbManager manager) throws IOException {
         UsbDevice result = null;
@@ -50,7 +51,28 @@ final class UsbPort implements Transport {
     static UsbPort open(UsbManager manager, UsbDevice device) throws IOException {
         Machine type = Machine.usb(device.getVendorId(), device.getProductId());
         if (type == Machine.NONE || type.diagnosticsOnly()) throw new IOException("Unsupported USB device");
-        boolean ftdi = type.ftdi();
+        return open(manager, device, type);
+    }
+
+    static void checkAurora(UsbDevice device) throws IOException {
+        if (!AuroraUsb.bridge(device.getVendorId(), device.getProductId())
+                || device.getInterfaceCount() != 1) throw new IOException("Tread+ USB adapter changed");
+        UsbInterface data = usbInterface(device, UsbConstants.USB_CLASS_VENDOR_SPEC);
+        if (data.getId() != 0 || data.getEndpointCount() != 2
+                || endpoint(data, UsbConstants.USB_DIR_IN).getMaxPacketSize() != 64
+                || endpoint(data, UsbConstants.USB_DIR_OUT).getMaxPacketSize() != 64) {
+            throw new IOException("Unexpected Tread+ USB endpoints");
+        }
+    }
+
+    static UsbPort openAurora(UsbManager manager, UsbDevice device) throws IOException {
+        checkAurora(device);
+        if (!manager.hasPermission(device)) throw new IOException("Tread+ USB permission lost");
+        return open(manager, device, Machine.AURORA);
+    }
+
+    private static UsbPort open(UsbManager manager, UsbDevice device, Machine type) throws IOException {
+        boolean ftdi = type.ftdi() || type == Machine.AURORA;
         UsbInterface control = ftdi ? null : usbInterface(device, UsbConstants.USB_CLASS_COMM);
         UsbInterface data = usbInterface(device, ftdi ? UsbConstants.USB_CLASS_VENDOR_SPEC : UsbConstants.USB_CLASS_CDC_DATA);
         UsbEndpoint in = endpoint(data, UsbConstants.USB_DIR_IN);
@@ -96,6 +118,10 @@ final class UsbPort implements Transport {
         throw new IOException("Missing USB bulk endpoint");
     }
 
+    static final class Busy extends IOException {
+        Busy() { super("Tread+ USB interface busy"); }
+    }
+
     UsbPort(Machine machine, Layout layout, Io io) throws IOException {
         this(machine, layout, io, machine == Machine.TREAD ? Prism.PRODUCT : 0);
     }
@@ -107,6 +133,18 @@ final class UsbPort implements Transport {
         this.io = io;
         try {
             if (layout.packetSize <= 0) throw new IOException("Invalid USB packet size");
+            if (machine == Machine.AURORA) {
+                if (layout.control != -1 || layout.data != 0 || layout.packetSize != 64) {
+                    throw new IOException("Unexpected Tread+ FTDI interface");
+                }
+                if (!io.claim(layout.data, false)) throw new Busy();
+                dataClaimed = true;
+                // FT231X at 57,600 8N1. Do not reset the UART, assert DTR/RTS or probe the controller.
+                ftdiRequest(2, 0);
+                ftdiRequest(3, 0xc034); // 3 MHz / 52.125
+                ftdiRequest(4, 8);
+                return;
+            }
             if (machine == Machine.NONE || machine.diagnosticsOnly()) throw new IOException("Unsupported USB device");
             if (!machine.ftdi()) controlClaimed = claim("control", layout.control);
             dataClaimed = claim("data", layout.data);
@@ -149,6 +187,18 @@ final class UsbPort implements Transport {
     }
 
     @Override public void write(byte[] request) throws IOException {
+        if (machine == Machine.AURORA) throw new IOException("Tread+ USB cannot send arbitrary commands");
+        transfer(request);
+    }
+
+    // One fixed zero-speed request. There is no USB command surface for Binder clients or workouts.
+    void stopAuroraOnce() throws IOException {
+        if (machine != Machine.AURORA || !dataClaimed || startupStopSent) throw new IOException("Startup stop unavailable");
+        startupStopSent = true;
+        transfer(new byte[]{(byte) 0xaa, 0, (byte) 172, 0, 2, 0, 0});
+    }
+
+    private void transfer(byte[] request) throws IOException {
         int count = io.bulk(layout.out, request, request.length, Titan.TIMEOUT_MS);
         if (count != request.length) throw new IOException("Incomplete USB write");
     }
@@ -161,7 +211,7 @@ final class UsbPort implements Transport {
         while (timeoutMs > 0) {
             int count = io.bulk(layout.in, buffer, size, timeoutMs);
             if (count < 0) throw new IOException("USB timeout or disconnect");
-            if (machine.ftdi()) {
+            if (machine.ftdi() || machine == Machine.AURORA) {
                 if (count < 2 || (buffer[1] & 0x1e) != 0) throw new IOException("FTDI line error");
                 if (count > 2) {
                     System.arraycopy(buffer, 2, buffer, 0, count - 2);
@@ -179,7 +229,10 @@ final class UsbPort implements Transport {
 
     @Override public void close() {
         try {
-            if (dataClaimed) io.release(layout.data);
+            if (dataClaimed) {
+                dataClaimed = false;
+                io.release(layout.data);
+            }
             if (controlClaimed) io.release(layout.control);
         } finally {
             io.close();

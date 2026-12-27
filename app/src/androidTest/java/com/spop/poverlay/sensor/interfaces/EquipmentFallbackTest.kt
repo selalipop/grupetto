@@ -49,6 +49,9 @@ import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import org.afferfree.AfferFreeReader
 import org.afferfree.AfferFreeService
+import org.afferfree.AuroraReader
+import org.afferfree.ControllerCallback
+import org.afferfree.protocol.AuroraStream
 import org.afferfree.Machine
 import org.afferfree.Reading
 import org.afferfree.SensorDataTest
@@ -479,6 +482,104 @@ class EquipmentFallbackTest {
     private fun auroraBundle(time: Long, speed: Int = 60) = Bundle().apply {
         auroraSample(time, speed).writeTo(this)
         putLong(AfferFree.SEQUENCE, time)
+    }
+
+    private fun usbSample(counter: Int, now: Long = SystemClock.elapsedRealtime()) = AuroraReader.Sample(
+        ControllerCallback.Aurora(0, 0, 500L + counter / 5, -1, 125, 150, 20 + counter, 15, 45, 30),
+        now, AuroraStream.Status(107, 86, 5, counter, 200, 255, 0, 255, 1, 0, 0))
+
+    private fun usbBundle(counter: Int, now: Long) = Bundle().apply {
+        usbSample(counter, now).writeTo(this)
+        putLong(AfferFree.SEQUENCE, counter.toLong())
+    }
+
+    private class FakeAuroraUsb(private val owned: Boolean = false) : DirectAurora {
+        var opens = 0
+        var closes = 0
+        override val result = "USB synthetic"
+        override fun occupied() = owned
+        override fun foreground(shown: Boolean) = shown
+        override val readings = flow {
+            check(!owned)
+            opens++
+            try {
+                for (counter in 1..6) {
+                    val sample = AuroraReader.Sample(
+                        ControllerCallback.Aurora(0, 0, 30L + counter / 5, -1, 125, 150, 30 + counter, 35, 45, 40),
+                        SystemClock.elapsedRealtime(), AuroraStream.Status(107, 86, 5, counter, 200, 1, 0, 255, 1, 0, 0))
+                    emit(sample.reading())
+                    delay(15)
+                }
+                awaitCancellation()
+            } finally {
+                closes++
+            }
+        }
+    }
+
+    @Test fun foregroundUsbSharesOneStreamReleasesOnIdentityLossAndNeverExposesControls() = runBlocking {
+        val fixture = Fixture()
+        val identity = MutableStateFlow(true)
+        val usb = FakeAuroraUsb()
+        val route = AuroraTelemetry(false, identity, flow {
+            fixture.calls += "stock opened"
+            try { awaitCancellation() } finally { fixture.calls += "stock released" }
+        }, usb = usb)
+        testSession({ fixture.auroraSensor(it, route) }) { sensor ->
+            while ("stock opened" !in fixture.calls) delay(5)
+            assertEquals(0, usb.opens)
+            sensor.auroraForeground(true)
+            sensor.speed.first { it == 3.6f }
+            assertEquals(listOf("stock opened", "stock released"), fixture.calls.toList())
+            assertEquals(3.5f, sensor.incline.first(), 0.001f)
+            assertEquals(EquipmentProvider.BuiltIn, sensor.status.value.provider)
+            assertFalse(sensor.status.value.localAuroraSteps)
+            assertNull(sensor.bikeControl)
+            assertNull(sensor.antPlusTrainer)
+            assertTrue(sensor.auroraSnapshot()!!.callback!!.contains("targets 45/40"))
+            assertEquals("USB synthetic", sensor.auroraSnapshot()!!.usb)
+            assertEquals("USB synthetic", sensor.status.value.auroraUsbStatus)
+            sensor.auroraForeground(false)
+            sensor.auroraForeground(true)
+            assertEquals(1, usb.opens)
+            identity.value = false
+            sensor.speed.first { it == 0f }
+            assertEquals(1, usb.closes)
+            assertNull(sensor.auroraSnapshot()?.callback)
+            assertNull(sensor.status.value.auroraUsbStatus)
+            identity.value = true
+            sensor.speed.first { it == 3.6f }
+            assertEquals(2, usb.opens)
+        }
+        assertEquals(2, usb.closes)
+    }
+
+    @Test fun automaticUsesExistingUsbOwnerAndRejectsAFrozenControllerWithoutBindingStock() = runBlocking {
+        val fixture = Fixture()
+        val usb = FakeAuroraUsb(owned = true)
+        val route = AuroraTelemetry(false, MutableStateFlow(true), flow { error("Competing Affernet bind") }, usb = usb)
+        route.foreground(true)
+        var received = 0L
+        fixture.installedSample = {
+            received = SystemClock.elapsedRealtime() - 450
+            usbBundle(4, received)
+        }
+        testSession({ fixture.auroraSensor(it, route) }) { sensor ->
+            while (received == 0L || fixture.listener == null) delay(5)
+            val listener = checkNotNull(fixture.listener)
+            listener.onMetrics(usbBundle(5, received + 200))
+            sensor.speed.first { it == 2.5f }
+            listener.onMetrics(usbBundle(6, received + 400))
+            sensor.speed.first { it == 2.6f }
+            assertEquals("Via installed AfferFree", sensor.auroraSnapshot()?.usb)
+            assertEquals(EquipmentProvider.Installed, sensor.status.value.provider)
+            assertFalse(sensor.status.value.localAuroraSteps)
+            assertEquals(0, usb.opens)
+            listener.onMetrics(usbBundle(6, SystemClock.elapsedRealtime()).apply { putLong(AfferFree.SEQUENCE, 7) })
+            sensor.speed.first { it == 0f }
+            while (fixture.listener != null) delay(5)
+            assertEquals(listOf("bind installed", "subscribe", "unsubscribe", "release installed"), fixture.calls.toList())
+        }
     }
 
     private fun Fixture.auroraSensor(owner: Job, route: AuroraTelemetry, supported: Boolean = true,

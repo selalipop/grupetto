@@ -79,7 +79,7 @@ class BikeDiscoveryPanelTest {
         compose.onNodeWithText("Adjust speed or incline").assertDoesNotExist()
         compose.onNodeWithText("Request USB access").assertDoesNotExist()
         compose.onNodeWithText("Prefer AfferFree").assertIsDisplayed().performClick()
-        compose.onNodeWithText("Both keep Affernet running", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("try the installed app first", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Switch & restart").performClick()
         compose.runOnIdle {
             assertEquals(listOf(BikeServiceChoice.AfferFree), choices)

@@ -1,5 +1,8 @@
 package org.afferfree;
 
+import static org.afferfree.protocol.AuroraStream.validEnvelope;
+import static org.afferfree.protocol.AuroraStream.word;
+
 /**
  * One directly registered stock session. No Binder client, workout feed or saved
  * sample can supply a permit. All times are local elapsed milliseconds.
@@ -47,20 +50,12 @@ final class AuroraGuard implements ControllerCallback.Interlocks {
         this.sender = sender;
     }
 
-    private static int word(byte[] p, int offset) {
-        return (p[offset] & 255) * 256 + (p[offset + 1] & 255);
-    }
-
     // Require the physical status and the corresponding typed callback to agree.
     // In particular a zero/default lock field alone never grants motion.
     private static boolean matchingStatus(ControllerCallback.Aurora f, byte[] p) {
-        if (f.version() != VERSION || f.fields() != 76 || f.unit() != 0 || f.packetTime() <= 0
-                || p == null || p.length != 256 || p[0] != (byte) 0xaa
-                || word(p, 2) != 107 || word(p, 4) != 86
-                || word(p, 251) != 0xdead || word(p, 253) != 0xbeef) return false;
-        byte sum = 0;
-        for (int i = 0; i < 255; i++) sum += p[i];
-        return sum == p[255] && f.packetTime() == (word(p, 223) * 65536L + word(p, 225));
+        return f.version() == VERSION && f.fields() == 76 && f.unit() == 0 && f.packetTime() > 0
+                && validEnvelope(p) && word(p, 2) == 107 && word(p, 4) == 86
+                && f.packetTime() == (word(p, 223) * 65536L + word(p, 225));
     }
 
     synchronized boolean supported() { return identified && !closed; }

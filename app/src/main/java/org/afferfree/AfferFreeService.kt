@@ -84,7 +84,9 @@ private class EquipmentSource(private val context: Context, private val machine:
         })
         val usb = device.machine()
         if (usb != machine) throw IOException("Expected a ${machine.label} USB controller.")
-        if (Machine.controller(readPelotonPlatform(context), usb) != machine) {
+        val platform = readPelotonPlatform(context)
+        if (Machine.controller(platform, usb) != machine ||
+            (usb == Machine.BIKE && AuroraUsb.reserved(context, device, platform))) {
             throw IOException("Equipment changed. Restart Grupetto.")
         }
         return device

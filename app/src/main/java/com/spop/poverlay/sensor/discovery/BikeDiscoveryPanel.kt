@@ -56,6 +56,7 @@ internal fun BikeDiscoveryPanel(
                         Text("Controls unavailable. Tread Lock and the safety key cannot be verified.")
                     } else if (status?.connected == true) {
                         Text("* Speed in mph is provisional. Check the console units. Power is estimated.")
+                        status?.auroraUsbStatus?.let { Text(it) }
                         if (status?.provider == EquipmentProvider.Affernet && status?.localAuroraSteps == true) {
                             val screen = LocalContext.current as? Activity
                             if (screen != null) OutlinedButton({ AuroraAdjustments.show(screen) }, actionSize, enabled = enabled) {
@@ -63,7 +64,7 @@ internal fun BikeDiscoveryPanel(
                             }
                         }
                     }
-                    Text("Leave Affernet running. Generate Report includes raw readings when available.")
+                    Text("Keep the belt stopped during setup. The first USB takeover can request a stop. Generate Report includes raw readings.")
                     val choice = if (state.useAfferFree) BikeServiceChoice.Automatic else BikeServiceChoice.AfferFree
                     var confirm by remember { mutableStateOf(false) }
                     OutlinedButton({ confirm = true }, actionSize, enabled = enabled) {
@@ -73,7 +74,7 @@ internal fun BikeDiscoveryPanel(
                         aurora = true) { confirm = false; onChoose(choice) }
                     return
                 }
-                Text("Leave the belt stopped and USB permissions unchanged.")
+                Text("Keep the belt stopped and the deck clear during setup.")
                 Text("Generate Report checks stock services and includes raw speed and incline when available.")
             }
             Machine.CAESAR, Machine.PHOENIX -> {
@@ -326,12 +327,12 @@ private fun ConfirmServiceChange(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 when (choice) {
-                    BikeServiceChoice.Automatic -> Text(if (aurora) "Grupetto will try Affernet, MetricsService, then compatible installed AfferFree. Changing readers leaves Affernet running."
+                    BikeServiceChoice.Automatic -> Text(if (aurora) "Grupetto can use Tread+ USB, Affernet, MetricsService or installed AfferFree. Keep the belt stopped during setup."
                         else if (diagnostic) "Grupetto will clear your saved reader preference. Diagnostics will stay available."
                         else if (saved == null) "Grupetto will try Peloton’s services first."
                         else "Grupetto will forget your saved service and try Peloton’s services first.")
                     BikeServiceChoice.AfferFree -> Text(if (aurora)
-                        "Automatic tries Affernet and MetricsService first. Prefer AfferFree tries the installed app first. Both keep Affernet running."
+                        "Grupetto will try the installed app first. On a G700, USB takeover can stop Affernet and request zero belt speed."
                         else "Grupetto will try installed AfferFree, then the built-in version. On the original Bike, it may stop Affernet if sensor readings time out.")
                     else -> {
                         profile?.let { Text(it.endpoint.description()) }

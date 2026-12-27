@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicReference;
 /** One stock callback registration at a time, shared by diagnostics and the live reader. */
 public final class ControllerProbe implements ServiceConnection {
     private static final String STOCK = "com.onepeloton.affernetservice";
-    private static final ComponentName SERVICE = new ComponentName(STOCK, STOCK + ".AffernetService");
+    static final ComponentName SERVICE = new ComponentName(STOCK, STOCK + ".AffernetService");
     // A blocked Binder call is not interruptible. Bound both the caller's wait and the number
     // of outstanding sessions. A late registration still goes through the unregister path.
     private static final ThreadPoolExecutor IO = new ThreadPoolExecutor(0, 1, 10, TimeUnit.SECONDS,
@@ -106,6 +106,7 @@ public final class ControllerProbe implements ServiceConnection {
 
     @SuppressWarnings("deprecation")
     private static String bind(Context context, Machine machine, AuroraReader live) throws InterruptedException {
+        if (machine == Machine.AURORA && AuroraUsb.occupied()) return "Tread+ USB in use";
         PackageManager pm = context.getPackageManager();
         try {
             int version = pm.getPackageInfo(STOCK, 0).versionCode;
