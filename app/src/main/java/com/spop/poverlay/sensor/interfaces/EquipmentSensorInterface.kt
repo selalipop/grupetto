@@ -737,8 +737,9 @@ internal class EquipmentSensorInterface(
                         if (provider == EquipmentProvider.BuiltIn && event.aurora?.usb() != null) {
                             val result = aurora?.usb?.result
                             val current = mutableStatus.value
-                            if (result != current.auroraUsbStatus) {
-                                mutableStatus.value = current.copy(auroraUsbStatus = result)
+                            val controls = AuroraAdjustments.usbSupported()
+                            if (result != current.auroraUsbStatus || current.localAuroraSteps != controls) {
+                                mutableStatus.value = current.copy(auroraUsbStatus = result, localAuroraSteps = controls)
                             }
                         }
                         if (readerMachine == Machine.PLUS) {

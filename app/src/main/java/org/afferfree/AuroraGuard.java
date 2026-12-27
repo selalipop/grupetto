@@ -1,10 +1,12 @@
 package org.afferfree;
 
+import org.afferfree.protocol.AuroraStream;
+
 import static org.afferfree.protocol.AuroraStream.validEnvelope;
 import static org.afferfree.protocol.AuroraStream.word;
 
 /**
- * One directly registered stock session. No Binder client, workout feed or saved
+ * One local stock or USB session. No Binder client, workout feed or saved
  * sample can supply a permit. All times are local elapsed milliseconds.
  */
 final class AuroraGuard implements ControllerCallback.Interlocks {
@@ -112,42 +114,62 @@ final class AuroraGuard implements ControllerCallback.Interlocks {
             if (received >= 0 || locked != 0 || packet[214] != 1) lock(true);
             return;
         }
-        int count = word(packet, 241);
-        if (received >= 0 && (now <= received || now - received >= INTERVAL_LIMIT
-                || (advanced >= 0 && now - advanced >= CLOCK_LIMIT)
-                || ((count - counter) & 65535) != 1 || f.packetTime() < controllerTime
-                || f.packetTime() > controllerTime + 1)) {
+        track(now, f.packetTime(), word(packet, 241), f.speed(), f.grade(), f.targetSpeed(), f.targetGrade(),
+                word(packet, 180), f.maxSpeed(), word(packet, 202), f.maxGrade());
+    }
+
+    // Only the direct owner's PIN session supplies these readings, after hardware readback.
+    synchronized void trackUsb(AuroraStream.Reading r) {
+        if (closed || !unlocked || !AuroraConsole.running(r)) {
             close();
             return;
         }
-        if (controllerTime >= 0 && f.packetTime() > controllerTime) advanced = now;
+        track(r.receivedMs(), r.controllerTime(), r.status().counter(), r.speed(), r.grade(),
+                r.targetSpeed(), r.targetGrade(), r.controls().minSpeed(), r.maxSpeed(),
+                r.controls().minGrade(), r.maxGrade());
+    }
+
+    private void track(long now, long time, int count, int speed, int grade, int targetSpeed, int targetGrade,
+                       int minSpeed, int maxSpeed, int minGrade, int maxGrade) {
+        if (received >= 0 && (now <= received || now - received >= INTERVAL_LIMIT
+                || (advanced >= 0 && now - advanced >= CLOCK_LIMIT)
+                || ((count - counter) & 65535) != 1 || time < controllerTime
+                || time > controllerTime + 1)) {
+            close();
+            return;
+        }
+        if (controllerTime >= 0 && time > controllerTime) advanced = now;
         counter = count;
         received = now;
-        controllerTime = f.packetTime();
+        controllerTime = time;
         if (sent >= 0) {
             if (now - sent >= 3000) {
                 close();
                 return;
             }
-            if (f.targetSpeed() != expectedSpeed || f.targetGrade() != expectedGrade) {
-                if (f.targetSpeed() != priorSpeed || f.targetGrade() != priorGrade) close();
+            if (targetSpeed != expectedSpeed || targetGrade != expectedGrade) {
+                if (targetSpeed != priorSpeed || targetGrade != priorGrade) close();
                 return;
             }
             sent = -1;
         }
         // No step in a ramp, during a rider change, or before the previous target has settled.
-        if (f.speed() != f.targetSpeed() || f.grade() != f.targetGrade()) {
+        if (speed != targetSpeed || grade != targetGrade) {
             invalidate();
             return;
         }
-        if (position == null || position.speed != f.speed() || position.grade != f.grade()
-                || position.minSpeed != word(packet, 180) || position.maxSpeed != f.maxSpeed()
-                || position.minGrade != word(packet, 202) || position.maxGrade != f.maxGrade()) {
+        if (position == null || position.speed != speed || position.grade != grade
+                || position.minSpeed != minSpeed || position.maxSpeed != maxSpeed
+                || position.minGrade != minGrade || position.maxGrade != maxGrade) {
             latestOffer = null;
-            position = new Position(f.speed(), f.grade(), word(packet, 180), f.maxSpeed(), word(packet, 202), f.maxGrade());
+            position = new Position(speed, grade, minSpeed, maxSpeed, minGrade, maxGrade);
             stableSince = now;
         }
     }
+
+    synchronized boolean failed() { return closed; }
+    synchronized boolean pending() { return sent >= 0; }
+    synchronized void cancelOffer() { latestOffer = null; }
 
     private boolean ready(long now) {
         return !closed && unlocked && sent < 0 && position != null && now - stableSince >= 600

@@ -198,6 +198,27 @@ final class UsbPort implements Transport {
         transfer(new byte[]{(byte) 0xaa, 0, (byte) 172, 0, 2, 0, 0});
     }
 
+    // Only the owner consumes decisions from the live PIN session. No arbitrary register writes.
+    void applyAurora(AuroraConsole.Command command) throws IOException {
+        if (machine != Machine.AURORA || !dataClaimed) throw new IOException("Tread+ USB session ended");
+        int value = command.value();
+        boolean valid = switch (command.kind()) {
+            case LOCK -> value == 255;
+            case UNLOCK, KEEP_ALIVE -> value == 1;
+            case SPEED -> value > 0 && value <= 125;
+            case GRADE -> value >= 0 && value <= 150;
+        };
+        if (!valid) throw new IOException("Invalid Tread+ request");
+        switch (command.kind()) {
+            case LOCK, UNLOCK, KEEP_ALIVE ->
+                    transfer(new byte[]{(byte) 0xaa, 0, (byte) 214, 0, 1, (byte) value});
+            case SPEED, GRADE -> {
+                int offset = command.kind() == AuroraConsole.Kind.SPEED ? 172 : 194;
+                transfer(new byte[]{(byte) 0xaa, 0, (byte) offset, 0, 2, 0, (byte) value});
+            }
+        }
+    }
+
     private void transfer(byte[] request) throws IOException {
         int count = io.bulk(layout.out, request, request.length, Titan.TIMEOUT_MS);
         if (count != request.length) throw new IOException("Incomplete USB write");

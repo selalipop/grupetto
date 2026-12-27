@@ -57,7 +57,13 @@ internal fun BikeDiscoveryPanel(
                     } else if (status?.connected == true) {
                         Text("* Speed in mph is provisional. Check the console units. Power is estimated.")
                         status?.auroraUsbStatus?.let { Text(it) }
-                        if (status?.provider == EquipmentProvider.Affernet && status?.localAuroraSteps == true) {
+                        if (status?.provider == EquipmentProvider.BuiltIn && status?.auroraUsbStatus != null
+                            && status?.localAuroraSteps == true) {
+                            val screen = LocalContext.current as? Activity
+                            if (screen != null) OutlinedButton({ AuroraAdjustments.showUsb(screen) }, actionSize, enabled = enabled) {
+                                Text("Tread+ PIN and controls")
+                            }
+                        } else if (status?.provider == EquipmentProvider.Affernet && status?.localAuroraSteps == true) {
                             val screen = LocalContext.current as? Activity
                             if (screen != null) OutlinedButton({ AuroraAdjustments.show(screen) }, actionSize, enabled = enabled) {
                                 Text("Adjust speed or incline")

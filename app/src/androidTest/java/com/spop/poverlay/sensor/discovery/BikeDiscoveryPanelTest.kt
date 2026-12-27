@@ -99,6 +99,12 @@ class BikeDiscoveryPanelTest {
         compose.onNodeWithText("Adjust speed or incline").assertDoesNotExist()
         compose.runOnIdle { status.value = status.value.copy(provider = EquipmentProvider.Affernet) }
         compose.onNodeWithText("Adjust speed or incline").assertIsDisplayed()
+        compose.runOnIdle { status.value = status.value.copy(provider = EquipmentProvider.BuiltIn,
+            auroraUsbStatus = "Hardware locked") }
+        compose.onNodeWithText("Adjust speed or incline").assertDoesNotExist()
+        compose.onNodeWithText("Tread+ PIN and controls").assertIsDisplayed()
+        compose.runOnIdle { status.value = status.value.copy(provider = EquipmentProvider.Installed) }
+        compose.onNodeWithText("Tread+ PIN and controls").assertDoesNotExist()
         compose.runOnIdle { status.value = EquipmentStatus.TreadPlus }
         compose.onNodeWithText("Adjust speed or incline").assertDoesNotExist()
         assertEquals(0, scans)

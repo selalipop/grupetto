@@ -295,8 +295,8 @@ internal suspend fun GrupettoApplication.generateBikeReport(
         ) + if (diagnostic != null) listOf(
             "Reader" to if (aurora && status?.treadMetrics == true)
                 "Read only · " + if (status.provider == EquipmentProvider.Installed) "AfferFree via MetricsService" else "MetricsService"
-                else if (aurora && status?.localAuroraSteps == true) "Affernet · local adjustments require safety checks"
                 else if (aurora && status?.auroraUsbStatus != null) "Tread+ USB · ${status.auroraUsbStatus}"
+                else if (aurora && status?.localAuroraSteps == true) "Affernet · local adjustments require safety checks"
                 else if (aurora && equipment?.liveAurora == true && status?.connected == true)
                 "Read only · ${status.provider?.label ?: mode} · provisional mph · estimated power"
                 else if (aurora && equipment?.liveAurora == true) "Waiting for live readings"

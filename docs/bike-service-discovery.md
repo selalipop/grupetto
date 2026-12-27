@@ -36,16 +36,45 @@ fallback provider. Reopen Peloton if its service does not return.
 The reader checks framing, checksum, limits, packet sequence and controller
 time before accepting a stream. A gap of 750 ms or a frozen clock ends the
 connection. The report separates actual speed and grade from their targets.
-Raw key, stop, runner, watchdog and fault values are observations. They cannot
-authorize an unlock or a motion command.
+Diagnostics shows the hardware lock independently of local PIN verification.
+Raw diagnostic fields from another reader cannot authorize a command.
 
 After the first successful handoff from Affernet, a verified smart card 107
 and motor board 86 can receive one fixed zero-speed request. The app records
 the attempt per app and tablet boot before sending. It checks subsequent
 target speed, actual speed and motor RPM for zero. A short transfer, missing
-confirmation or maintenance reconnect never retries the request. No USB
-command starts the belt, changes incline, clears a lock or services a watchdog.
+confirmation or maintenance reconnect never retries the request.
 Use the physical stop for emergencies. Hardware validation is pending.
+
+### Local USB PIN and controls
+
+On a supported direct connection, **Tread+ PIN and controls** manages a
+four-digit PIN for this app on this tablet. AfferFree and Grupetto have
+separate PINs. Choose a PIN distinct from Peloton's. The app stores a
+verifier outside Android backups and keeps its key in Android Keystore.
+Changing the PIN requires the current one. Repeated failures delay further
+attempts. Keep the PIN private and out of reports.
+
+* Setup requires a stationary belt, settled incline and safety key. Saving
+  a PIN leaves the hardware lock unchanged.
+* **Enter PIN to unlock** checks fresh controller status again before the
+  request. The app waits for the controller to report an unlocked state.
+  An open hardware lock alone never authorizes adjustments.
+* An authenticated session refreshes the enabled watchdog while readings
+  remain valid. Removing the key or losing the stream revokes control.
+  A hardware lock always requires fresh PIN entry. Reconnecting cannot replay
+  an unlock. **Lock Tread+** requests a lock at rest. The app also requests
+  a lock after 45 seconds at rest or when hidden at rest. Check the hardware
+  result on the console. The app cannot confirm a lock after disconnection.
+* During an existing steady run, **Adjust speed or incline** offers a
+  0.1 mph or 0.5 percentage point step. Confirm the displayed target within
+  five seconds. The next fresh packet must still show a runner, key, unlocked
+  hardware, enabled detection, normal controls and no warnings or faults.
+  Changes at the physical controls cancel an outstanding confirmation. The
+  app waits for target feedback and settled readings before another step.
+
+Use the physical controls to start and stop. The local PIN does not modify
+your Peloton passcode. No remote client receives the PIN or control authority.
 
 ### Reading the diagnostics
 
@@ -79,7 +108,7 @@ direct stock connection in Grupetto can offer **Adjust speed or incline** on an 
 console. This is experimental and has only been exercised with synthetic
 inputs. Use the physical controls for starting, stopping and emergencies.
 
-The local option requires a system installation of Affernet 3.0.1 and matching
+The stock option requires a system installation of Affernet 3.0.1 and matching
 smart card 107 and motor board 86 status. The app waits for a positive unlock
 notification in the current connection. An already unlocked console may never
 send one. The app also checks the hardware lock, safety key, runner detection,
@@ -92,7 +121,7 @@ the controller's limits during a steady run. A changed target, stalled
 stream, removed key, disconnected provider or expired confirmation prevents
 that step. The stock call is one-way. The app requires target feedback and
 settled readings before another step. It never queues or retries a request.
-There is no remote adjustment, belt start, remote stop or PIN operation.
+The stock reader leaves PIN handling to Peloton.
 
 The hardware checks, notification timing and physical response still need
 controlled bench validation. A Tread+ diagnostics report only needs readings.

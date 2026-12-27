@@ -11,16 +11,18 @@ public final class AuroraHandoff {
         return stoppedStock && visible && !recovering && boot >= 0 && lastBoot != boot;
     }
 
-    private boolean initial;
+    private boolean initial, ready;
     private long sentAt = -1;
     private String outcome;
 
     public AuroraHandoff(boolean initial) {
         this.initial = initial;
+        ready = !initial;
         outcome = initial ? "Awaiting controller identification" : "No startup stop requested";
     }
 
     public String outcome() { return outcome; }
+    public boolean ready() { return ready; }
 
     /** Consumes the opportunity before any I/O. A failed or short transfer must never be retried. */
     public void status(AuroraStream.Reading reading, long now, Stop stop) throws IOException {
@@ -43,6 +45,7 @@ public final class AuroraHandoff {
         if (sentAt < 0) return;
         if (reading.targetSpeed() == 0 && reading.speed() == 0 && reading.status().rpm() == 0) {
             sentAt = -1;
+            ready = true;
             outcome = "Startup stop confirmed";
         } else if (now - sentAt >= 15000 || (now - sentAt >= 1500 && reading.targetSpeed() != 0)) {
             sentAt = -1;

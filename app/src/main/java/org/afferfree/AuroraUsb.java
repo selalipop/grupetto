@@ -24,11 +24,14 @@ import org.afferfree.protocol.AuroraStream;
 import java.io.IOException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** A foreground launch can acquire one G700 FT231X. A boot, Binder call or diagnostic cannot. */
 public final class AuroraUsb {
     private static final String OWNER = "org.afferfree.aurora.usb";
     private static final int STOCK = 3006002;
+    private static final AtomicReference<AuroraConsole> CURRENT = new AtomicReference<>();
+    private volatile AuroraConsole local;
     private final Context context;
     private volatile boolean visible;
     private final Ownership ownership = new Ownership();
@@ -68,17 +71,25 @@ public final class AuroraUsb {
     }
 
     public String result() { return result; }
+    static AuroraConsole console() { return CURRENT.get(); }
 
     /** Activity visibility allows acquisition. A live owner can recover without a new prompt. */
     public boolean foreground(boolean shown) {
         boolean launch = shown && !visible && eligible();
         if (launch) ownership.opened();
         visible = shown && (visible || launch);
+        AuroraConsole active = local;
+        if (active != null) active.foreground(visible);
         return launch;
     }
 
     public void end() {
         ownership.active = false;
+        AuroraConsole active = local;
+        if (active != null) {
+            CURRENT.compareAndSet(active, null);
+            active.close();
+        }
         result = null;
     }
 
@@ -233,6 +244,7 @@ public final class AuroraUsb {
     public final class Session implements AutoCloseable {
         private final LocalServerSocket owner;
         private final AuroraStream stream = new AuroraStream();
+        private final AuroraConsole console = new AuroraConsole(SystemClock::elapsedRealtime);
         private final byte[] bytes = new byte[64];
         private UsbPort port;
         private AuroraHandoff handoff;
@@ -263,8 +275,22 @@ public final class AuroraUsb {
                         if (!streaming) {
                             ownership.live();
                             streaming = true;
+                            local = console;
+                            console.foreground(visible);
+                            CURRENT.set(console);
                         }
-                        result = handoff.outcome();
+                        AuroraConsole.Command command = console.status(r, handoff.ready());
+                        if (command != null) {
+                            boolean automatic = command.kind() == AuroraConsole.Kind.LOCK
+                                    || command.kind() == AuroraConsole.Kind.KEEP_ALIVE;
+                            if (closed || CURRENT.get() != console || Thread.currentThread().isInterrupted()
+                                    || !eligible() || (!automatic && (!visible || !AuroraAdjustments.interactive(context)))
+                                    || SystemClock.elapsedRealtime() - r.receivedMs() >= 500) {
+                                throw new IOException("Tread+ local control interrupted");
+                            }
+                            port.applyAurora(command);
+                        }
+                        result = handoff.outcome() + " · " + console.description();
                         return AuroraReader.Sample.fromUsb(r);
                     }
                 }
@@ -277,6 +303,9 @@ public final class AuroraUsb {
         @Override public void close() {
             if (closed) return;
             closed = true;
+            CURRENT.compareAndSet(console, null);
+            if (local == console) local = null;
+            console.close();
             try {
                 if (port != null) port.close();
             } finally {
@@ -288,7 +317,8 @@ public final class AuroraUsb {
                     }
                 }
                 try { owner.close(); } catch (IOException ignored) {}
-                if (handoff != null && handoff.outcome().equals(result)) result = "Tread+ USB closed";
+                if (handoff != null && result != null && result.startsWith(handoff.outcome())
+                        && !result.contains("Reopen Peloton")) result = "Tread+ USB closed";
             }
         }
 

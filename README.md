@@ -30,9 +30,10 @@ and incline. Affernet and MetricsService remain available as fallbacks. An incre
 values means the service supplied no units for those values. Compare them with
 the console. With the belt stopped, tap **Generate Report** and review the
 [Tread+ report](docs/bike-service-discovery.md#tread-aurora). MetricsService
-cannot control the belt or incline. [Local adjustments](docs/bike-service-discovery.md#local-adjustments-on-supported-consoles)
-require an eligible direct Affernet connection and a separate confirmation
-during an existing run. Hardware validation is pending.
+supplies readings only. [Local USB PIN and controls](docs/bike-service-discovery.md#local-usb-pin-and-controls)
+are available to the direct USB owner. Supported [stock connections](docs/bike-service-discovery.md#local-adjustments-on-supported-consoles)
+retain their own lock checks. Each adjustment requires confirmation during
+an existing run. Hardware validation is pending.
 
 **Row (Caesar) and Phoenix** have [read-only diagnostics](docs/bike-service-discovery.md#other-controllers).
 **FlatIron** has experimental cadence, power and resistance readings through

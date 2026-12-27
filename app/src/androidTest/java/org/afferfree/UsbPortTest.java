@@ -144,6 +144,35 @@ public class UsbPortTest {
         assertEquals(1, io.closes);
     }
 
+    @Test public void consoleWritesAreTypedBoundedAndNeverRetried() throws Exception {
+        UsbPort port = aurora();
+        AuroraConsole.Command lock = new AuroraConsole.Command(AuroraConsole.Kind.LOCK, 255);
+        try (port) {
+            port.applyAurora(lock);
+            port.applyAurora(new AuroraConsole.Command(AuroraConsole.Kind.UNLOCK, 1));
+            port.applyAurora(new AuroraConsole.Command(AuroraConsole.Kind.KEEP_ALIVE, 1));
+            port.applyAurora(new AuroraConsole.Command(AuroraConsole.Kind.SPEED, 31));
+            port.applyAurora(new AuroraConsole.Command(AuroraConsole.Kind.GRADE, 25));
+            assertArrayEquals(new byte[]{-86, 0, -42, 0, 1, -1}, io.writes.get(0));
+            assertArrayEquals(new byte[]{-86, 0, -42, 0, 1, 1}, io.writes.get(1));
+            assertArrayEquals(io.writes.get(1), io.writes.get(2));
+            assertArrayEquals(new byte[]{-86, 0, -84, 0, 2, 0, 31}, io.writes.get(3));
+            assertArrayEquals(new byte[]{-86, 0, -62, 0, 2, 0, 25}, io.writes.get(4));
+            for (AuroraConsole.Kind kind : AuroraConsole.Kind.values()) {
+                assertThrows(IOException.class, () -> port.applyAurora(new AuroraConsole.Command(kind, -1)));
+                assertThrows(IOException.class, () -> port.applyAurora(new AuroraConsole.Command(kind, 256)));
+            }
+            assertThrows(IOException.class, () -> port.applyAurora(new AuroraConsole.Command(AuroraConsole.Kind.SPEED, 0)));
+            assertThrows(IOException.class, () -> port.applyAurora(new AuroraConsole.Command(AuroraConsole.Kind.SPEED, 126)));
+            assertThrows(IOException.class, () -> port.applyAurora(new AuroraConsole.Command(AuroraConsole.Kind.GRADE, 151)));
+            assertThrows(IOException.class, () -> port.write(io.writes.get(1)));
+            io.shortWrite = 2;
+            assertThrows(IOException.class, () -> port.applyAurora(lock));
+        }
+        assertThrows(IOException.class, () -> port.applyAurora(lock));
+        assertEquals(6, io.writes.size());
+    }
+
     @Test public void busyBridgeAndShortStartupWriteCannotQueueOrForceAnything() throws Exception {
         io.busy = 0;
         assertThrows(UsbPort.Busy.class, this::aurora);

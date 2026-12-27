@@ -27,8 +27,19 @@ public final class AuroraStream {
         private static boolean octet(int value) { return value >= 0 && value <= 255; }
     }
 
+    // These controls belong to the live USB owner. They are never reconstructed from a client bundle.
+    public record Controls(int minSpeed, int speedStep, int minGrade, int gradeStep,
+                           int personTimeout, int countdown, int manual, int watchdogDisabled,
+                           int speedKnob, int gradeKnob, int switches) {}
+
     public record Reading(Status status, long controllerTime, long receivedMs,
-                          int maxSpeed, int maxGrade, int speed, int grade, int targetSpeed, int targetGrade) {}
+                          int maxSpeed, int maxGrade, int speed, int grade, int targetSpeed, int targetGrade,
+                          Controls controls) {
+        public Reading(Status status, long controllerTime, long receivedMs,
+                       int maxSpeed, int maxGrade, int speed, int grade, int targetSpeed, int targetGrade) {
+            this(status, controllerTime, receivedMs, maxSpeed, maxGrade, speed, grade, targetSpeed, targetGrade, null);
+        }
+    }
 
     public static int word(byte[] p, int i) {
         return (p[i] & 255) << 8 | (p[i + 1] & 255);
@@ -54,7 +65,10 @@ public final class AuroraStream {
                 || word(p, 180) > maxSpeed || word(p, 202) > maxGrade) {
             throw new IOException("Unrecognized Tread+ USB status or limits");
         }
-        return new Reading(status, time, now, maxSpeed, maxGrade, speed, grade, targetSpeed, targetGrade);
+        Controls controls = new Controls(word(p, 180), word(p, 182), word(p, 202), word(p, 204),
+                word(p, 164), word(p, 162), p[59] & 255, p[216] & 255, word(p, 176), word(p, 198),
+                (word(p, 219) << 16) | word(p, 221));
+        return new Reading(status, time, now, maxSpeed, maxGrade, speed, grade, targetSpeed, targetGrade, controls);
     }
 
     /** A controller second may span several packets. Neither the clock nor the counter alone proves freshness. */

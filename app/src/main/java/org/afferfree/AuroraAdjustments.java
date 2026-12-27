@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.KeyguardManager;
 import android.content.DialogInterface;
+import android.content.Context;
 import android.os.Build;
 import android.os.PowerManager;
 import android.os.UserManager;
@@ -26,9 +27,13 @@ public final class AuroraAdjustments {
         return guard != null && guard.supported();
     }
 
+    static boolean foreground(Activity screen) {
+        return !screen.isFinishing() && !screen.isDestroyed() && interactive(screen);
+    }
+
     @SuppressLint("ObsoleteSdkInt") // This source is shared with the Android 5 client.
-    private static boolean foreground(Activity screen) {
-        if (Build.VERSION.SDK_INT < 24 || screen.isFinishing() || screen.isDestroyed()) return false;
+    static boolean interactive(Context screen) {
+        if (Build.VERSION.SDK_INT < 24) return false;
         try {
             return screen.getSystemService(PowerManager.class).isInteractive()
                     && screen.getSystemService(UserManager.class).isUserUnlocked()
@@ -53,7 +58,23 @@ public final class AuroraAdjustments {
     public static void show(Activity screen) {
         if (!foreground(screen) || !screen.hasWindowFocus()) return;
         AuroraGuard guard = ControllerProbe.localGuard();
-        Offer offer = guard == null ? null : guard.offer();
+        choose(screen, guard, null);
+    }
+
+    public static boolean usbSupported() {
+        AuroraConsole console = AuroraUsb.console();
+        return console != null && console.supported();
+    }
+
+    @SuppressLint("ObsoleteSdkInt")
+    public static void showUsb(Activity screen) {
+        if (Build.VERSION.SDK_INT < 26 || !foreground(screen) || !screen.hasWindowFocus()) return;
+        AuroraConsole console = AuroraUsb.console();
+        if (console != null && console.supported()) AuroraPinDialog.open(screen, console);
+    }
+
+    static void choose(Activity screen, AuroraGuard guard, AuroraConsole usb) {
+        Offer offer = usb != null ? usb.offer() : guard == null ? null : guard.offer();
         if (offer == null) {
             new AlertDialog.Builder(screen).setTitle("Tread+ adjustment unavailable")
                     .setMessage("Use the console. Adjustments require a verified unlock, safety key, runner and steady moving belt.")
@@ -65,12 +86,12 @@ public final class AuroraAdjustments {
         String[] labels = new String[steps.size()];
         for (int i = 0; i < steps.size(); i++) labels[i] = label(offer, steps.get(i));
         AlertDialog choices = new AlertDialog.Builder(screen).setTitle("Adjust Tread+ by one step")
-                .setItems(labels, (d, index) -> confirm(screen, guard, offer, steps.get(index)))
+                .setItems(labels, (d, index) -> confirm(screen, guard, usb, offer, steps.get(index)))
                 .setNegativeButton(android.R.string.cancel, null).show();
         choices.getListView().setFilterTouchesWhenObscured(true);
     }
 
-    private static void confirm(Activity screen, AuroraGuard guard, Offer offer, Step step) {
+    private static void confirm(Activity screen, AuroraGuard guard, AuroraConsole usb, Offer offer, Step step) {
         AlertDialog dialog = new AlertDialog.Builder(screen).setTitle(label(offer, step) + "?")
                 .setMessage("This changes the running treadmill. Use the physical stop button to stop.")
                 .setNegativeButton(android.R.string.cancel, null)
@@ -80,9 +101,10 @@ public final class AuroraAdjustments {
         button.setOnClickListener(view -> {
             button.setEnabled(false);
             boolean sent = view.hasWindowFocus() && foreground(screen)
-                    && ControllerProbe.localGuard() == guard && guard.apply(offer, step);
+                    && (usb != null ? AuroraUsb.console() == usb && usb.request(offer, step)
+                    : ControllerProbe.localGuard() == guard && guard.apply(offer, step));
             dialog.dismiss();
-            Toast.makeText(screen, sent ? "Request sent. Check the console." :
+            Toast.makeText(screen, sent ? "Request submitted. Check the console." :
                     "Adjustment unavailable. Use the console.", Toast.LENGTH_LONG).show();
         });
     }
