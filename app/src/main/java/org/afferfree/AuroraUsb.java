@@ -35,7 +35,6 @@ public final class AuroraUsb {
     private final Context context;
     private volatile boolean visible;
     private final Ownership ownership = new Ownership();
-    private int requested = -1;
     private volatile String result;
 
     public AuroraUsb(Context context) { this.context = context.getApplicationContext(); }
@@ -71,6 +70,7 @@ public final class AuroraUsb {
     }
 
     public String result() { return result; }
+    public boolean permissionMissing() { return ownership.permissionMissing(); }
     static AuroraConsole console() { return CURRENT.get(); }
 
     /** Activity visibility allows acquisition. A live owner can recover without a new prompt. */
@@ -97,9 +97,27 @@ public final class AuroraUsb {
     static final class Ownership {
         private long lastRequest = -1;
         private boolean attempted;
+        private int requestedDevice = -1;
+        private boolean missing;
         volatile boolean active;
 
-        synchronized void opened() { if (!active) attempted = false; }
+        // Only a new foreground visit re-arms a denied Android prompt. Background retries,
+        // service rebinds and repeated samples must never start a permission loop.
+        synchronized void opened() {
+            requestedDevice = -1;
+            missing = false;
+            if (!active) attempted = false;
+        }
+
+        synchronized boolean prompt(boolean visible, int device) {
+            if (!visible || requestedDevice == device) return false;
+            requestedDevice = device;
+            missing = true;
+            return true;
+        }
+
+        synchronized void granted() { missing = false; }
+        synchronized boolean permissionMissing() { return missing; }
 
         synchronized boolean request(boolean visible, int version, long now) {
             if (version != STOCK || (!visible && !active) || attempted
@@ -116,9 +134,11 @@ public final class AuroraUsb {
     }
 
     private void permission(UsbManager manager, UsbDevice device) throws IOException, InterruptedException {
-        if (manager.hasPermission(device)) return;
-        if (!visible || requested == device.getDeviceId()) throw new IOException("Android USB permission missing");
-        requested = device.getDeviceId();
+        if (manager.hasPermission(device)) {
+            ownership.granted();
+            return;
+        }
+        if (!ownership.prompt(visible, device.getDeviceId())) throw new IOException("Android USB permission missing");
         String action = context.getPackageName() + ".AURORA_USB_PERMISSION";
         CountDownLatch answered = new CountDownLatch(1);
         BroadcastReceiver receiver = new BroadcastReceiver() {
@@ -135,6 +155,7 @@ public final class AuroraUsb {
                 // Bound the wait and let a closing activity release the reservation.
             }
             if (!manager.hasPermission(device)) throw new IOException("Android USB permission missing");
+            ownership.granted();
         } finally {
             context.unregisterReceiver(receiver);
         }

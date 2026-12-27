@@ -493,16 +493,27 @@ class EquipmentFallbackTest {
         putLong(AfferFree.SEQUENCE, counter.toLong())
     }
 
-    private class FakeAuroraUsb(private val owned: Boolean = false) : DirectAurora {
+    private class FakeAuroraUsb(private val owned: Boolean = false, val denyFirst: Boolean = false) : DirectAurora {
         var opens = 0
         var closes = 0
+        private var visible = false
+        @Volatile override var permissionMissing = false
         override val result = "USB synthetic"
         override fun occupied() = owned
-        override fun foreground(shown: Boolean) = shown
+        override fun foreground(shown: Boolean): Boolean {
+            val launch = shown && !visible
+            visible = shown
+            if (launch) permissionMissing = false
+            return launch
+        }
         override val readings = flow {
             check(!owned)
             opens++
             try {
+                if (denyFirst && opens == 1) {
+                    permissionMissing = true
+                    return@flow
+                }
                 for (counter in 1..6) {
                     val sample = AuroraReader.Sample(
                         ControllerCallback.Aurora(0, 0, 30L + counter / 5, -1, 125, 150, 30 + counter, 35, 45, 40),
@@ -515,6 +526,36 @@ class EquipmentFallbackTest {
                 closes++
             }
         }
+    }
+
+    @Test fun deniedUsbReleasesFallbackForOneNewVisitAndLeavesLiveUsbAlone() = runBlocking {
+        val fixture = Fixture()
+        val usb = FakeAuroraUsb(denyFirst = true)
+        val fallback = CompletableDeferred<Unit>()
+        val route = AuroraTelemetry(false, MutableStateFlow(true), flow {
+            fixture.calls += "stock opened"
+            fallback.complete(Unit)
+            try { awaitCancellation() } finally { fixture.calls += "stock released" }
+        }, usb = usb)
+        route.foreground(true)
+        testSession({ fixture.auroraSensor(it, route) }) { sensor ->
+            fallback.await()
+            assertTrue(usb.permissionMissing)
+            sensor.auroraForeground(true)
+            assertTrue(usb.permissionMissing)
+            assertEquals(1, usb.opens)
+            sensor.auroraForeground(false)
+            sensor.auroraForeground(true)
+            sensor.speed.first { it == 3.6f }
+            assertFalse(usb.permissionMissing)
+            assertEquals(listOf("stock opened", "stock released"), fixture.calls.toList())
+            assertEquals(EquipmentProvider.BuiltIn, sensor.status.value.provider)
+            sensor.auroraForeground(false)
+            sensor.auroraForeground(true)
+            assertEquals(2, usb.opens)
+            assertEquals(1, usb.closes)
+        }
+        assertEquals(2, usb.closes)
     }
 
     @Test fun foregroundUsbSharesOneStreamReleasesOnIdentityLossAndNeverExposesControls() = runBlocking {

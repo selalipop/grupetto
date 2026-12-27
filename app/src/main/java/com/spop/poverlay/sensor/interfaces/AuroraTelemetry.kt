@@ -31,6 +31,7 @@ import org.afferfree.client.AfferFree
 internal interface DirectAurora {
     val readings: Flow<Reading>
     val result: String?
+    val permissionMissing: Boolean get() = false
     fun occupied(): Boolean
     fun foreground(shown: Boolean): Boolean
     fun end() {}
@@ -39,6 +40,7 @@ internal interface DirectAurora {
 private class G700Reader(context: Context) : DirectAurora {
     private val usb = AuroraUsb(context)
     override val result get() = usb.result()
+    override val permissionMissing get() = usb.permissionMissing()
     override fun occupied() = AuroraUsb.occupied()
     override fun foreground(shown: Boolean) = usb.foreground(shown)
     override fun end() = usb.end()
@@ -61,12 +63,16 @@ internal class AuroraTelemetry(
     val metrics: LiveTreadMetrics? = null,
     val usb: DirectAurora? = null,
 ) {
-    private val launched = MutableStateFlow(false)
+    private val launched = MutableStateFlow(0L)
     val confirmed = if (usb == null) confirmed else confirmed.combine(launched) { identified, _ -> identified }
-    val canOpenUsb get() = launched.value
+    val canOpenUsb get() = launched.value != 0L
 
     fun foreground(shown: Boolean) {
-        if (usb?.foreground(shown) == true) launched.value = true
+        val reader = usb ?: return
+        // A denial can leave a fallback subscribed indefinitely. Retry it on a new visit,
+        // without restarting an already live stream on an ordinary resume.
+        val retryPermission = shown && reader.permissionMissing
+        if (reader.foreground(shown) && (!canOpenUsb || retryPermission)) launched.value++
     }
 }
 

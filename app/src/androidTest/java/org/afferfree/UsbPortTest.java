@@ -104,6 +104,29 @@ public class UsbPortTest {
         assertEquals(Machine.BIKE, Machine.usb(0x0403, 0x6015));
     }
 
+    @Test public void deniedAuroraUsbPermissionRetriesOnceOnTheNextForegroundVisit() {
+        AuroraUsb.Ownership owner = new AuroraUsb.Ownership();
+        assertFalse(owner.prompt(false, 8));
+        owner.opened();
+        assertTrue(owner.prompt(true, 8));
+        assertTrue(owner.permissionMissing());
+        for (int i = 0; i < 10; i++) assertFalse(owner.prompt(true, 8));
+        assertFalse(owner.prompt(false, 8));
+        owner.opened();
+        assertFalse(owner.permissionMissing());
+        assertTrue(owner.prompt(true, 8));
+        assertFalse(owner.prompt(true, 8));
+        owner.granted();
+        assertFalse(owner.permissionMissing());
+        assertFalse(owner.prompt(true, 8));
+        assertTrue(owner.prompt(true, 9));
+        owner.live();
+        owner.opened();
+        assertTrue(owner.active);
+        assertFalse(owner.prompt(false, 9));
+        assertFalse(org.afferfree.protocol.AuroraHandoff.first(true, true, owner.active, 2, 1));
+    }
+
     @Test public void auroraOnlyRequestsStockReleaseOnLaunchOrRecoveryAndBoundsRetries() {
         AuroraUsb.Ownership owner = new AuroraUsb.Ownership();
         assertFalse(owner.request(false, 3006002, 0));
