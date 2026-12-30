@@ -302,9 +302,17 @@ initial probe. SensorData can still work if Android denies that connection.
 The last consumer leaving the shared session releases it.
 
 - Direct SensorData has five seconds to produce its first complete reading
-  and six seconds between readings. Older installed AfferFree readers have
-  ten seconds. On timeout, if Grupetto manages Affernet, it releases both
-  connections, asks Android to stop Affernet once and retries the same reader.
+  and six seconds between readings. On timeout, Grupetto releases SensorData
+  and tries read-only MetricsService while leaving Affernet running. This
+  lets Peloton keep displaying cadence, output, resistance and distance.
+  The first complete workout reading releases the passive connection. If
+  that stream later stalls, Grupetto moves on to AfferFree.
+- If MetricsService is unavailable or fails before the first complete reading,
+  Grupetto can still release the passive connection, ask Android to stop
+  Affernet once and retry the timed-out SensorData reader. It checks
+  MetricsService only once per automatic session. Older installed AfferFree
+  readers that rely on Grupetto to manage Affernet retain their ten-second
+  timeout and share the same one-stop limit.
 - Built-in AfferFree retries a missed sensor round. After two consecutive
   failed rounds it releases the passive connection and requests the same
   stop if Grupetto has not already requested it this session.

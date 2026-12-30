@@ -231,6 +231,8 @@ internal class EquipmentSensorInterface(
     // collecting a second copy of its per-packet streams or opening another serial port.
     internal fun retainForCapture(scope: CoroutineScope) = active.launchIn(scope)
 
+    private enum class BikeMetrics { Untried, Attempted, Verified }
+
     private inner class Session(val output: ProducerScope<SensorInterface?>) {
         var scansPaused = false
         private var ticks: Job? = null
@@ -238,6 +240,7 @@ internal class EquipmentSensorInterface(
         private var passive: BoundBikeService? = null
         private var passiveUnavailable = false
         private var requestedStop = false
+        private var bikeMetrics = BikeMetrics.Untried
         private var verifiedBikePlus = false
         private var standaloneAccessDenied = false
 
@@ -285,15 +288,22 @@ internal class EquipmentSensorInterface(
 
         // Only a telemetry timeout warrants a stop. A failed bind or descriptor check
         // should just advance to the next provider. The reader has unbound before retry.
-        private suspend fun readSerial(read: suspend () -> Unit) {
+        private suspend fun readSerial(provider: EquipmentProvider, read: suspend () -> Unit) {
             prepareSerial()
             try {
                 read()
             } catch (e: MissingBikeReadings) {
                 currentCoroutineContext().ensureActive()
                 if (requestedStop) throw e
-                val provider = mutableStatus.value.provider
                 clear()
+                if (provider == EquipmentProvider.SensorData) {
+                    // Stopping Affernet can freeze Peloton's own workout. Listen to that
+                    // workout first, after the timed-out SensorData reader has unbound.
+                    bikeConnectionHistory.problem(provider, "telemetry timed out", BikeProtocol.SensorData)
+                    tryMetrics()
+                    // A later loss of a verified workout stream is a separate failure.
+                    if (bikeMetrics == BikeMetrics.Verified) return
+                }
                 bikeConnectionHistory.retrying()
                 mutableStatus.value = EquipmentStatus("Retrying without Affernet…", provider = provider)
                 stopForSerial()
@@ -328,13 +338,16 @@ internal class EquipmentSensorInterface(
                         pauseDiscovery()
                         read()
                     }
-                    machine == Machine.BIKE -> readSerial(read)
+                    machine == Machine.BIKE -> readSerial(provider, read)
                     else -> read()
                 }
             }
         }
 
         private suspend fun tryMetrics() {
+            // The timeout path and the normal fallback share one attempt per session.
+            if (bikeMetrics != BikeMetrics.Untried) return
+            bikeMetrics = BikeMetrics.Attempted
             val provider = EquipmentProvider.Metrics
             attempt(provider) {
                 var failure = "Unavailable"
@@ -396,7 +409,7 @@ internal class EquipmentSensorInterface(
                 when {
                     managed || probeV1 || liveAurora -> read()
                     machine == Machine.BIKE && endpoint.intent.action == AfferFree.ACTION_EQUIPMENT && internalBike() ->
-                        readSerial(read)
+                        readSerial(EquipmentProvider.Installed, read)
                     else -> {
                         releasePassive()
                         stopAffernet()
@@ -567,7 +580,7 @@ internal class EquipmentSensorInterface(
             if (!standaloneDenied) {
                 for (candidate in sensorData) {
                     tryOriginal(candidate, managed)
-                    if (managed) break
+                    if (managed || bikeMetrics == BikeMetrics.Verified) break
                 }
             }
             if (tryV1 && (readerMachine == Machine.BIKE || readerMachine == Machine.NONE)) tryMetrics()
@@ -627,6 +640,10 @@ internal class EquipmentSensorInterface(
         private suspend fun monitor(provider: EquipmentProvider, sensor: SensorInterface,
             profile: BikeServiceProfile? = null, write: ((Int) -> Boolean)? = null) {
             firstBikeSample(sensor)
+            if (provider == EquipmentProvider.Metrics) {
+                bikeMetrics = BikeMetrics.Verified
+                releasePassive()
+            }
             if (native == SensorSelection.BikePlus && write != null) verifiedBikePlus = true
             val endpoint = profile?.endpoint
             val name = endpoint?.component ?: provider.label
