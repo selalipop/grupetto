@@ -1,8 +1,12 @@
 package com.spop.poverlay.ble
 
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattServer
+import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.BluetoothLeAdvertiser
 import android.content.Context
 import android.content.pm.PackageManager
@@ -24,10 +28,12 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelChildren
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -963,19 +969,22 @@ class BleServerTest {
         receiver.onReceive(context, badIntent)
     }
 
-    private fun createLifecycleCccdMock(): android.bluetooth.BluetoothGattDescriptor {
-        val lifecycleChar = mockk<android.bluetooth.BluetoothGattCharacteristic>(relaxed = true)
-        val svc = mockk<android.bluetooth.BluetoothGattService>(relaxed = true)
-        every { svc.uuid } returns HeartRateInputConstants.ServiceUUID
-        every { lifecycleChar.uuid } returns HeartRateInputConstants.RideLifecycleUUID
-        every { lifecycleChar.service } returns svc
-        every { lifecycleChar.properties } returns (
+    private fun createNotifyCccdMock(
+        serviceUuid: UUID = HeartRateInputConstants.ServiceUUID,
+        characteristicUuid: UUID = HeartRateInputConstants.RideLifecycleUUID
+    ): android.bluetooth.BluetoothGattDescriptor {
+        val characteristic = mockk<android.bluetooth.BluetoothGattCharacteristic>(relaxed = true)
+        val svc = mockk<BluetoothGattService>(relaxed = true)
+        every { svc.uuid } returns serviceUuid
+        every { characteristic.uuid } returns characteristicUuid
+        every { characteristic.service } returns svc
+        every { characteristic.properties } returns (
             android.bluetooth.BluetoothGattCharacteristic.PROPERTY_READ or
                 android.bluetooth.BluetoothGattCharacteristic.PROPERTY_NOTIFY
             )
         val cccd = mockk<android.bluetooth.BluetoothGattDescriptor>(relaxed = true)
         every { cccd.uuid } returns HeartRateInputConstants.ClientCharacteristicConfigUUID
-        every { cccd.characteristic } returns lifecycleChar
+        every { cccd.characteristic } returns characteristic
         return cccd
     }
 
@@ -986,16 +995,17 @@ class BleServerTest {
         return device
     }
 
-    private fun attachGattServerMock() {
+    private fun attachGattServerMock(): BluetoothGattServer {
         val gattServer = mockk<BluetoothGattServer>(relaxed = true)
         BleServer::class.java.getDeclaredField("gattServer").apply {
             isAccessible = true
             set(bleServer, gattServer)
         }
+        return gattServer
     }
 
     private fun triggerBondedSync() {
-        BleServer::class.java.getDeclaredMethod("scheduleBondedRideLifecycleSubscribersSync").apply {
+        BleServer::class.java.getDeclaredMethod("scheduleBondedSubscriptionsSync").apply {
             isAccessible = true
             invoke(bleServer)
         }
@@ -1071,7 +1081,7 @@ class BleServerTest {
 
         attachGattServerMock()
         val bondedWatch = createBondedWatchMock("EE:EE:EE:EE:EE:01")
-        val cccd = createLifecycleCccdMock()
+        val cccd = createNotifyCccdMock()
 
         try {
             // Enable first, wait until the first SharedPreferences save is mid-flight on IO.
@@ -1104,12 +1114,15 @@ class BleServerTest {
     }
 
     @Test
-    fun `early bonded lifecycle unsubscribe before initial load persists reconciled removal`() {
+    fun `late load restores enabled measurements and respects early per-characteristic disables`() {
+        val address = "EE:EE:EE:EE:EE:02"
+        val power = "$address|${CyclingPowerConstants.MeasurementUUID}"
+        val cadence = "$address|${CyclingSpeedAndCadenceConstants.MeasurementUUID}"
         val loadEntered = CountDownLatch(1)
         val releaseLoad = CountDownLatch(1)
         val writeFinished = CountDownLatch(1)
         val (writes, _) = installControlledSharedPrefs(
-            initialSaved = setOf("EE:EE:EE:EE:EE:02"),
+            initialSaved = setOf(address, power, cadence),
             onLoad = {
                 loadEntered.countDown()
                 org.junit.Assert.assertTrue(
@@ -1121,8 +1134,11 @@ class BleServerTest {
         )
 
         attachGattServerMock()
-        val bondedWatch = createBondedWatchMock("EE:EE:EE:EE:EE:02")
-        val cccd = createLifecycleCccdMock()
+        val bondedWatch = createBondedWatchMock(address)
+        val cccd = createNotifyCccdMock()
+        val cadenceCccd = createNotifyCccdMock(
+            CyclingSpeedAndCadenceConstants.ServiceUUID, CyclingSpeedAndCadenceConstants.MeasurementUUID
+        )
 
         try {
             triggerBondedSync()
@@ -1131,34 +1147,104 @@ class BleServerTest {
                 loadEntered.await(5, java.util.concurrent.TimeUnit.SECONDS)
             )
 
-            // Unsubscribe before initial load finishes populating the in-memory set.
+            bleServer.onConnectionStateChange(bondedWatch, 0, BluetoothProfile.STATE_CONNECTED)
+            assertEquals(0, bleServer.transportStatus.value.clientCount)
             bleServer.onDescriptorWriteRequest(
                 bondedWatch, 1, cccd, preparedWrite = false, responseNeeded = true, offset = 0,
                 value = byteArrayOf(0x00, 0x00)
             )
+            bleServer.onDescriptorWriteRequest(bondedWatch, 2, cadenceCccd, false, false, 0, byteArrayOf(0, 0))
             releaseLoad.countDown()
 
             org.junit.Assert.assertTrue(
                 "Reconciled removal was never persisted",
                 writeFinished.await(5, java.util.concurrent.TimeUnit.SECONDS)
             )
-            assertEquals(listOf(emptySet<String>()), writes.toList())
-            org.junit.Assert.assertFalse(
-                bleServer.isClientSubscribed(bondedWatch, HeartRateInputConstants.RideLifecycleUUID)
-            )
+            assertEquals(listOf(setOf(power)), writes.toList())
+            assertEquals(1, bleServer.transportStatus.value.clientCount)
+            assertTrue(bleServer.isClientSubscribed(bondedWatch, CyclingPowerConstants.MeasurementUUID))
+            assertFalse(bleServer.isClientSubscribed(bondedWatch, CyclingSpeedAndCadenceConstants.MeasurementUUID))
+            assertFalse(bleServer.isClientSubscribed(bondedWatch, HeartRateInputConstants.RideLifecycleUUID))
         } finally {
             releaseLoad.countDown()
             bleServer.coroutineContext.cancel()
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun changeBond(device: BluetoothDevice, state: Int) {
+        val receiver = BleServer::class.java.getDeclaredField("bondStateReceiver").apply {
+            isAccessible = true
+        }.get(bleServer) as android.content.BroadcastReceiver
+        val intent = mockk<android.content.Intent>()
+        val previous = device.bondState
+        every { device.bondState } returns state
+        every { intent.action } returns BluetoothDevice.ACTION_BOND_STATE_CHANGED
+        every { intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, any()) } returns state
+        every { intent.getIntExtra(BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE, any()) } returns previous
+        every { intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE) } returns device
+        receiver.onReceive(context, intent)
+    }
+
+    @Suppress("DEPRECATION")
+    @Test
+    fun `pairing remembers an active power subscription and reads it only for that watch`() {
+        val gatt = attachGattServerMock()
+        val watch = createBondedWatchMock("EE:EE:EE:EE:EE:07")
+        every { watch.bondState } returns BluetoothDevice.BOND_BONDING
+        val other = createBondedWatchMock("EE:EE:EE:EE:EE:08")
+        val cccd = createNotifyCccdMock(CyclingPowerConstants.ServiceUUID, CyclingPowerConstants.MeasurementUUID)
+        val power = object : BaseBleService(bleServer) {
+            override val service = cccd.characteristic.service
+            override fun onSensorDataUpdated(
+                cadence: Float, power: Float, speed: Float, resistance: Float, incline: Float
+            ) = Unit
+        }
+        @Suppress("UNCHECKED_CAST")
+        val services = BleServer::class.java.getDeclaredField("registeredServices").apply {
+            isAccessible = true
+        }.get(bleServer) as MutableList<BaseBleService>
+        services.add(power)
+        try {
+            bleServer.onConnectionStateChange(watch, 0, BluetoothProfile.STATE_CONNECTED)
+            bleServer.onDescriptorWriteRequest(watch, 1, cccd, false, true, 0, byteArrayOf(1, 0))
+            verify(exactly = 0) { cccd.setValue(any()) }
+            changeBond(watch, BluetoothDevice.BOND_BONDED)
+            bleServer.onConnectionStateChange(watch, 0, BluetoothProfile.STATE_DISCONNECTED)
+            bleServer.onConnectionStateChange(watch, 0, BluetoothProfile.STATE_CONNECTED)
+            bleServer.onConnectionStateChange(other, 0, BluetoothProfile.STATE_CONNECTED)
+            bleServer.onDescriptorReadRequest(watch, 2, 0, cccd)
+            bleServer.onDescriptorReadRequest(other, 3, 0, cccd)
+            verify {
+                gatt.sendResponse(watch, 2, BluetoothGatt.GATT_SUCCESS, 0, byteArrayOf(1, 0))
+                gatt.sendResponse(other, 3, BluetoothGatt.GATT_SUCCESS, 0, byteArrayOf(0, 0))
+            }
+            assertEquals(1, bleServer.transportStatus.value.clientCount)
+            changeBond(watch, BluetoothDevice.BOND_NONE)
+            assertEquals(0, bleServer.transportStatus.value.clientCount)
+            // Re-pairing before the old link closes must not revive the forgotten subscription.
+            changeBond(watch, BluetoothDevice.BOND_BONDED)
+            bleServer.onConnectionStateChange(watch, 0, BluetoothProfile.STATE_DISCONNECTED)
+            bleServer.onConnectionStateChange(watch, 0, BluetoothProfile.STATE_CONNECTED)
+            assertEquals(0, bleServer.transportStatus.value.clientCount)
+        } finally {
+            bleServer.coroutineContext.cancel()
+        }
+    }
+
     @Test
     fun `early unbond before initial load persists reconciled removal`() {
+        val address = "EE:EE:EE:EE:EE:03"
         val loadEntered = CountDownLatch(1)
         val releaseLoad = CountDownLatch(1)
         val writeFinished = CountDownLatch(1)
         val (writes, _) = installControlledSharedPrefs(
-            initialSaved = setOf("EE:EE:EE:EE:EE:03"),
+            initialSaved = setOf(
+                address,
+                "$address|${CyclingPowerConstants.MeasurementUUID}",
+                "$address|${CyclingSpeedAndCadenceConstants.MeasurementUUID}",
+                "$address|${FitnessMachineConstants.IndoorBikeDataUUID}"
+            ),
             onLoad = {
                 loadEntered.countDown()
                 org.junit.Assert.assertTrue(
@@ -1169,30 +1255,7 @@ class BleServerTest {
             onSaveComplete = { _, _ -> writeFinished.countDown() }
         )
 
-        val bondedWatch = createBondedWatchMock("EE:EE:EE:EE:EE:03")
-        val receiver = BleServer::class.java.getDeclaredField("bondStateReceiver").apply {
-            isAccessible = true
-        }.get(bleServer) as android.content.BroadcastReceiver
-        val unbondIntent = mockk<android.content.Intent>(relaxed = true)
-        every { unbondIntent.action } returns android.bluetooth.BluetoothDevice.ACTION_BOND_STATE_CHANGED
-        every {
-            unbondIntent.getIntExtra(
-                android.bluetooth.BluetoothDevice.EXTRA_BOND_STATE,
-                android.bluetooth.BluetoothDevice.BOND_NONE
-            )
-        } returns android.bluetooth.BluetoothDevice.BOND_NONE
-        every {
-            unbondIntent.getIntExtra(
-                android.bluetooth.BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE,
-                android.bluetooth.BluetoothDevice.BOND_NONE
-            )
-        } returns android.bluetooth.BluetoothDevice.BOND_BONDED
-        @Suppress("DEPRECATION")
-        every {
-            unbondIntent.getParcelableExtra<android.bluetooth.BluetoothDevice>(
-                android.bluetooth.BluetoothDevice.EXTRA_DEVICE
-            )
-        } returns bondedWatch
+        val bondedWatch = createBondedWatchMock(address)
 
         try {
             triggerBondedSync()
@@ -1201,7 +1264,7 @@ class BleServerTest {
                 loadEntered.await(5, java.util.concurrent.TimeUnit.SECONDS)
             )
 
-            receiver.onReceive(context, unbondIntent)
+            changeBond(bondedWatch, BluetoothDevice.BOND_NONE)
             releaseLoad.countDown()
 
             org.junit.Assert.assertTrue(
@@ -1234,7 +1297,7 @@ class BleServerTest {
 
         attachGattServerMock()
         val secondWatch = createBondedWatchMock("EE:EE:EE:EE:EE:05")
-        val cccd = createLifecycleCccdMock()
+        val cccd = createNotifyCccdMock()
 
         try {
             triggerBondedSync()
@@ -1291,7 +1354,7 @@ class BleServerTest {
 
         attachGattServerMock()
         val bondedWatch = createBondedWatchMock("EE:EE:EE:EE:EE:06")
-        val cccd = createLifecycleCccdMock()
+        val cccd = createNotifyCccdMock()
 
         try {
             bleServer.onDescriptorWriteRequest(

@@ -62,9 +62,6 @@ enum class RideLifecycleState(val code: Byte) {
     }
 }
 
-internal fun cccdValueForSubscription(subscribed: Boolean): ByteArray =
-    if (subscribed) byteArrayOf(0x01, 0x00) else byteArrayOf(0x00, 0x00)
-
 /**
  * Validates the optional `ride_id` broadcast extra.
  * Absent/null defaults to `0`; any non-Int value (e.g., Long or String) returns `null` so
@@ -197,64 +194,6 @@ class HeartRateInputService(server: BleServer) : BaseBleService(server) {
         for (device in connectedDevices) {
             server.notifyCharacteristicChanged(device, rideLifecycleCharacteristic, confirm = false)
         }
-    }
-
-    override fun onDescriptorReadRequest(
-        device: BluetoothDevice,
-        requestId: Int,
-        offset: Int,
-        descriptor: BluetoothGattDescriptor
-    ) {
-        if (descriptor.uuid == HeartRateInputConstants.ClientCharacteristicConfigUUID &&
-            descriptor.characteristic.uuid == HeartRateInputConstants.RideLifecycleUUID
-        ) {
-            val config = cccdValueForSubscription(
-                server.isClientSubscribed(device, HeartRateInputConstants.RideLifecycleUUID)
-            )
-            if (offset < 0 || offset > config.size) {
-                server.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, offset, null)
-            } else {
-                server.sendResponse(
-                    device,
-                    requestId,
-                    BluetoothGatt.GATT_SUCCESS,
-                    offset,
-                    config.copyOfRange(offset, config.size)
-                )
-            }
-            return
-        }
-        super.onDescriptorReadRequest(device, requestId, offset, descriptor)
-    }
-
-    override fun onDescriptorWriteRequest(
-        device: BluetoothDevice,
-        requestId: Int,
-        descriptor: BluetoothGattDescriptor,
-        preparedWrite: Boolean,
-        responseNeeded: Boolean,
-        offset: Int,
-        value: ByteArray?
-    ) {
-        if (descriptor.uuid == HeartRateInputConstants.ClientCharacteristicConfigUUID &&
-            descriptor.characteristic.uuid == HeartRateInputConstants.RideLifecycleUUID
-        ) {
-            if (preparedWrite || offset != 0) {
-                if (responseNeeded) {
-                    server.sendResponse(device, requestId, BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, offset, null)
-                }
-                return
-            }
-            // Per-device subscription state is tracked in BleServer.notificationSubscriptions;
-            // avoid mutating the shared descriptor.value across BLE clients.
-            if (responseNeeded) {
-                server.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
-            }
-            return
-        }
-        super.onDescriptorWriteRequest(
-            device, requestId, descriptor, preparedWrite, responseNeeded, offset, value
-        )
     }
 
     override fun onCharacteristicWriteRequest(

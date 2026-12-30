@@ -60,6 +60,16 @@ class BleNotificationFlowTest {
 
     private fun client(address: String): BluetoothDevice = mockk<BluetoothDevice>().also {
         every { it.address } returns address
+        every { it.bondState } returns BluetoothDevice.BOND_NONE
+    }
+
+    private fun writeCccd(client: BluetoothDevice, ch: BluetoothGattCharacteristic, enabled: Boolean = true) {
+        val descriptor = mockk<BluetoothGattDescriptor>()
+        every { descriptor.uuid } returns FitnessMachineConstants.ClientCharacteristicConfigurationUUID
+        every { descriptor.characteristic } returns ch
+        every { ch.properties } returns BluetoothGattCharacteristic.PROPERTY_NOTIFY
+        ble.onDescriptorWriteRequest(client, 1, descriptor, false, false, 0,
+            if (enabled) byteArrayOf(1, 0) else byteArrayOf(0, 0))
     }
 
     private fun characteristic(uuid: UUID = FitnessMachineConstants.IndoorBikeDataUUID): BluetoothGattCharacteristic {
@@ -204,14 +214,70 @@ class BleNotificationFlowTest {
         subscribe(device, ch)
         ble.notifyCharacteristicChanged(device, ch, false)
         ble.notifyCharacteristicChanged(device, ch, false)
-        val descriptor = mockk<BluetoothGattDescriptor>(relaxed = true)
-        every { descriptor.uuid } returns FitnessMachineConstants.ClientCharacteristicConfigurationUUID
-        every { descriptor.characteristic } returns ch
-        ble.onDescriptorWriteRequest(device, 1, descriptor, false, false, 0,
-            byteArrayOf(0, 0))
+        writeCccd(device, ch, enabled = false)
         ble.onNotificationSent(device, 0)
         assertEquals(1, sent.size)
         assertTrue((get("pendingNotifications") as List<*>).isEmpty())
+    }
+
+    @Test
+    fun `bonded watch receives fresh bike measurements after a timeout without rewriting CCCDs`() {
+        val measurements = listOf(
+            CyclingPowerConstants.MeasurementUUID,
+            CyclingSpeedAndCadenceConstants.MeasurementUUID,
+            FitnessMachineConstants.IndoorBikeDataUUID
+        )
+        every { device.bondState } returns BluetoothDevice.BOND_BONDED
+        ble.onConnectionStateChange(device, 0, BluetoothProfile.STATE_CONNECTED)
+        val original = measurements.map(::characteristic)
+        original.forEach { writeCccd(device, it) }
+        assertEquals(1, ble.transportStatus.value.clientCount)
+        original.forEach { ble.notifyCharacteristicChanged(device, it, false) }
+        invoke("handleNotificationTimeout", 0L, get("notificationInFlight")!!)
+        assertEquals(0, ble.transportStatus.value.clientCount)
+
+        // The replacement registration gets new GATT objects for the same bonded address.
+        set("gattServer", gatt)
+        val watch = client(device.address)
+        every { watch.bondState } returns BluetoothDevice.BOND_BONDED
+        val callback = invoke("callbackForGeneration", get("gattServerGeneration")!!) as BluetoothGattServerCallback
+        callback.onConnectionStateChange(watch, 0, BluetoothProfile.STATE_CONNECTED)
+        assertEquals(1, ble.transportStatus.value.clientCount)
+        measurements.map(::characteristic).forEach { ch ->
+            ch.value = byteArrayOf(2)
+            ble.notifyCharacteristicChanged(watch, ch, false)
+            callback.onNotificationSent(watch, 0)
+        }
+        assertEquals(measurements, sent.drop(1).map { it.second })
+        assertTrue(sent.drop(1).all { it.first == watch && it.third.contentEquals(byteArrayOf(2)) })
+    }
+
+    @Test
+    fun `stop and reconnect restores only the bonded client's enabled bike measurements`() {
+        val power = characteristic(CyclingPowerConstants.MeasurementUUID)
+        val cadence = characteristic(CyclingSpeedAndCadenceConstants.MeasurementUUID)
+        val control = characteristic(FitnessMachineConstants.ControlPointUUID)
+        val unbonded = client("BB")
+        every { device.bondState } returns BluetoothDevice.BOND_BONDED
+        listOf(device, unbonded).forEach { client ->
+            ble.onConnectionStateChange(client, 0, BluetoothProfile.STATE_CONNECTED)
+            writeCccd(client, power)
+            writeCccd(client, cadence)
+        }
+        writeCccd(device, cadence, enabled = false)
+        writeCccd(device, control)
+        ble.stop()
+        assertEquals(0, ble.transportStatus.value.clientCount)
+        set("isServerStarted", true)
+        set("gattServer", gatt)
+        listOf(device, unbonded).forEach { client ->
+            ble.onConnectionStateChange(client, 0, BluetoothProfile.STATE_CONNECTED)
+            listOf(power, cadence, control).forEach { ble.notifyCharacteristicChanged(client, it, false) }
+            ble.onNotificationSent(client, 0)
+        }
+        assertEquals(1, ble.transportStatus.value.clientCount)
+        assertEquals(listOf(device to power.uuid), sent.map { it.first to it.second })
+        assertFalse(ble.isClientSubscribed(device, control.uuid))
     }
 
     @Test
