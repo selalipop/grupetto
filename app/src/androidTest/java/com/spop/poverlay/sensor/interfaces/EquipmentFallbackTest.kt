@@ -129,6 +129,7 @@ class EquipmentFallbackTest {
         var anotherSensorData = false
         var installedSample = { sample() }
         var silentUntilStop = false
+        var singleSensorSample = false
         var singlePlusSample = false
         var stopDenied = false
         var metrics = Metrics.Missing
@@ -226,7 +227,8 @@ class EquipmentFallbackTest {
                     connection.onServiceConnected(intent.component, silentService.binder)
                     true
                 }
-                "SensorData" -> legacy && super.bindService(intent, connection, flags)
+                "SensorData" -> legacy && super.bindService(
+                    intent.putExtra("singleSample", singleSensorSample), connection, flags)
                 "Bike+" -> plus && super.bindService(Intent("vendor.cycle.PLUS")
                     .putExtra("singleSample", singlePlusSample)
                     .setClassName("com.spop.poverlay.test", "com.spop.poverlay.sensor.discovery.InterfaceProbeFixtureService"),
@@ -379,6 +381,64 @@ class EquipmentFallbackTest {
             "release SensorData", "release passive"), fixture.calls.toList())
     }
 
+    @Test fun stalledSensorDataSwitchesToLiveMetricsWithoutStoppingAffernet() = runBlocking {
+        val fixture = Fixture(legacy = true).apply {
+            singleSensorSample = true
+            metrics = Metrics.OneSample
+        }
+        testSession(fixture, installed = false) { sensor ->
+            assertEquals(250.5f, sensor.power.first())
+            assertEquals(EquipmentProvider.SensorData, sensor.status.value.provider)
+            assertEquals(0f, sensor.power.first { it != 250.5f })
+            assertEquals(216.5f, sensor.power.first { it > 0f })
+            assertEquals(EquipmentProvider.Metrics, sensor.status.value.provider)
+            assertFalse(sensor.status.value.calibrationAvailable)
+            sendMetrics(checkNotNull(fixture.metricsCallback), 225.0)
+            assertEquals(225f, sensor.power.first())
+        }
+        assertNull(fixture.metricsCallback)
+        assertEquals(1, fixture.metricsLookups)
+        assertEquals(listOf("bind Affernet", "release Affernet", "bind passive", "bind SensorData",
+            "release SensorData", "bind Metrics", "register Metrics", "release passive",
+            "unregister Metrics", "release Metrics"), fixture.calls.toList())
+    }
+
+    @Test fun laterMetricsStallAdvancesToAfferFreeWithoutReplayingTheSensorDataTimeout() = runBlocking {
+        val fixture = Fixture(legacy = true).apply {
+            singleSensorSample = true
+            anotherSensorData = true
+            metrics = Metrics.OneSample
+        }
+        testSession(fixture) { sensor ->
+            sensor.power.first { it == 216.5f }
+            sensor.power.first { it == 197.5f }
+            assertEquals(EquipmentProvider.Installed, sensor.status.value.provider)
+            assertEquals("Stream stalled", sensor.metricsResult)
+        }
+        assertEquals(1, fixture.metricsLookups)
+        assertEquals(listOf("bind Affernet", "release Affernet", "bind passive", "bind SensorData",
+            "release SensorData", "bind Metrics", "register Metrics", "release passive",
+            "unregister Metrics", "release Metrics", "bind passive", "bind installed", "subscribe",
+            "unsubscribe", "release installed", "release passive"), fixture.calls.toList())
+    }
+
+    @Test fun silentMetricsReleasesBeforeStoppingAffernetAndRetryingSensorData() = runBlocking {
+        val fixture = Fixture(legacy = true).apply {
+            silentUntilStop = true
+            metrics = Metrics.Silent
+        }
+        testSession(fixture) { sensor ->
+            assertEquals(250.5f, sensor.power.first())
+            assertEquals(EquipmentProvider.SensorData, sensor.status.value.provider)
+            assertEquals("No callbacks", sensor.metricsResult)
+        }
+        assertEquals(1, fixture.metricsLookups)
+        assertEquals(listOf("bind Affernet", "release Affernet", "bind passive", "bind silent SensorData",
+            "release silent SensorData", "bind Metrics", "register Metrics", "unregister Metrics",
+            "release Metrics", "release passive", "stop Affernet", "bind SensorData", "release SensorData"),
+            fixture.calls.toList())
+    }
+
     @Test fun silentSensorDataReleasesBothBindingsBeforeRetryingWithoutPassive() = runBlocking {
         val fixture = Fixture(legacy = true).apply { silentUntilStop = true }
         testSession(fixture) { sensor ->
@@ -388,6 +448,7 @@ class EquipmentFallbackTest {
         assertEquals(listOf("bind Affernet", "release Affernet", "bind passive", "bind silent SensorData",
             "release silent SensorData", "release passive", "stop Affernet", "bind SensorData", "release SensorData"),
             fixture.calls.toList())
+        assertEquals(1, fixture.metricsLookups)
     }
 
     @Test fun cancellingHealthyNativeSessionNeverStopsAffernet() = runBlocking {
