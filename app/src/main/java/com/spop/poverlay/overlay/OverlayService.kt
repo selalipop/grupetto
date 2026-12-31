@@ -110,7 +110,7 @@ class OverlayService : LifecycleEnabledService() {
         mutableIsRunning.value = true
         // OverlayService owns foreground priority and the wake lock while active; stop any
         // headless transport service so there is only one persistent notification.
-        stopService(Intent(this, com.spop.poverlay.OutboundTransportService::class.java))
+        com.spop.poverlay.OutboundTransportService.stopIfRunning(this)
         val notification = prepareNotification(NotificationManagerCompat.from(this))
         val locationType = if (hasBackgroundLocationAccess()) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {

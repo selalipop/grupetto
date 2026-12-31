@@ -47,11 +47,9 @@ private fun Int.toDirConProperties(): Int {
     ) {
         properties = properties or DirConConstants.PropertyWrite
     }
-    if (this and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0) {
+    // DirCon delivers BLE notifications and indications over the same reliable TCP channel.
+    if (this and (BluetoothGattCharacteristic.PROPERTY_NOTIFY or BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0) {
         properties = properties or DirConConstants.PropertyNotify
-    }
-    if (this and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0) {
-        properties = properties or DirConConstants.PropertyIndicate
     }
     return properties
 }

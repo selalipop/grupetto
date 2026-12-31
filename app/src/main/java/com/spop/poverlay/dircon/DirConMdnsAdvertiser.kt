@@ -5,13 +5,21 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import timber.log.Timber
 
-class DirConMdnsAdvertiser(private val context: Context) {
-    private val nsdManager =
-        context.applicationContext.getSystemService(Context.NSD_SERVICE) as NsdManager
+class DirConMdnsAdvertiser(context: Context) {
+    private val nsdManager = try {
+        context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
+    } catch (error: RuntimeException) {
+        Timber.w(error, "DIRCON Android service discovery unavailable")
+        null
+    }
     @Volatile private var registrationListener: NsdManager.RegistrationListener? = null
 
     fun start(port: Int, serviceUuids: List<String>, serialNumber: String) {
         stop()
+        if (nsdManager == null) {
+            Timber.w("DIRCON mDNS unavailable, connect directly to TCP port $port")
+            return
+        }
         val identity = serialNumber.toMdnsIdentity()
         val bleServiceUuidList = serviceUuids.joinToString(",") { it.toDirConTxtUuid() }
         val instanceName = DirConConstants.MdnsServiceName
@@ -57,7 +65,7 @@ class DirConMdnsAdvertiser(private val context: Context) {
 
     fun stop() {
         registrationListener?.let { listener ->
-            runCatching { nsdManager.unregisterService(listener) }
+            runCatching { nsdManager?.unregisterService(listener) }
                 .onFailure { Timber.d(it, "DIRCON mDNS unregister skipped") }
         }
         registrationListener = null

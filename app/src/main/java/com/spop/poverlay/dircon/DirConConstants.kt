@@ -11,7 +11,6 @@ object DirConConstants {
     const val PropertyRead = 0x01
     const val PropertyWrite = 0x02
     const val PropertyNotify = 0x04
-    const val PropertyIndicate = 0x08
 
     const val MessageError = 0xFF
     const val MessageDiscoverServices = 0x01

@@ -37,7 +37,6 @@ class GrupettoApplication : Application() {
         // The activity restarts the process so services and overlay share one immutable device selection.
         sensorInterface.bikeControl?.stop()
         bleServer.stop()
-        bleServer.stopDirConOnly()
         antPlusServer.stop()
         powerMeterManager.stop()
         getSharedPreferences("developer", MODE_PRIVATE).edit().putString("emulatedModel", model?.name).commit()

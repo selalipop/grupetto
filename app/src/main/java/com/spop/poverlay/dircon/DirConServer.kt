@@ -2,16 +2,19 @@ package com.spop.poverlay.dircon
 
 import android.content.Context
 import java.io.EOFException
+import java.io.IOException
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
 import java.util.Collections
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -69,7 +72,13 @@ class DirConServer(
                 ServerSocket(port).also {
                     ownedSocket = it
                     serverSocket = it
-                    mdnsAdvertiser.start(it.localPort, serviceUuids, serial)
+                    // Same-device clients connect directly, even on tablets without working mDNS.
+                    try {
+                        mdnsAdvertiser.start(it.localPort, serviceUuids, serial)
+                    } catch (error: RuntimeException) {
+                        mdnsAdvertiser.stop()
+                        Timber.w(error, "DIRCON mDNS registration failed, TCP remains available")
+                    }
                     mutableStatus.value = DirConStatus.Listening
                 }
             }
@@ -79,7 +88,7 @@ class DirConServer(
                 val session = ClientSession(client)
                 val accepted = synchronized(lifecycleLock) {
                     if (!requested || generation != token || !isActive) false
-                    else { clients.add(session); publishClientCount(); true }
+                    else synchronized(clients) { clients.add(session); publishClientCount(); true }
                 }
                 if (accepted) launch { session.run() } else session.close()
             }
@@ -127,7 +136,15 @@ class DirConServer(
         abandoned.forEach { it.close() }
     }
 
+    internal fun hasClient(id: String) = synchronized(clients) { clients.any { it.id == id } }
+
     fun notifyCharacteristicChanged(uuid: UUID, value: ByteArray, client: String? = null) {
+        val recipients = synchronized(clients) {
+            if (clients.isEmpty()) return
+            clients.filter { (client == null || client == it.id) && it.isSubscribed(uuid) }
+        }
+        if (recipients.isEmpty()) return
+
         val message = DirConMessage(
             identifier = DirConConstants.MessageUnsolicitedCharacteristicNotification,
             sequenceNumber = 0,
@@ -136,11 +153,7 @@ class DirConServer(
         )
         val encoded = DirConCodec.encode(message)
 
-        synchronized(clients) {
-            clients
-                .filter { it.isSubscribed(uuid) && (client == null || client == it.id) }
-                .forEach { it.write(encoded) }
-        }
+        recipients.forEach { it.write(encoded) }
     }
 
     private fun handle(message: DirConMessage, session: ClientSession): DirConMessage {
@@ -196,15 +209,18 @@ class DirConServer(
             DirConConstants.MessageEnableCharacteristicNotifications -> {
                 val characteristicUuid = message.uuid
                     ?: return errorResponse(message, DirConConstants.ResponseCharacteristicNotFound)
-                val exists = bridge.services().any { service ->
-                    service.characteristics.any { it.uuid == characteristicUuid }
-                }
-                if (!exists) {
-                    return errorResponse(message, DirConConstants.ResponseCharacteristicNotFound)
+                val characteristic = bridge.services().firstNotNullOfOrNull { service ->
+                    service.characteristics.firstOrNull { it.uuid == characteristicUuid }
+                } ?: return errorResponse(message, DirConConstants.ResponseCharacteristicNotFound)
+                if (characteristic.properties and DirConConstants.PropertyNotify == 0) {
+                    return errorResponse(message, DirConConstants.ResponseCharacteristicOperationNotSupported)
                 }
 
-                val enabled = message.data.firstOrNull()?.toInt()?.and(0xFF) != 0
-                if (enabled) session.subscribe(characteristicUuid) else session.unsubscribe(characteristicUuid)
+                when (message.data.singleOrNull()?.toInt()) {
+                    0 -> session.unsubscribe(characteristicUuid)
+                    1 -> session.subscribe(characteristicUuid)
+                    else -> return errorResponse(message, DirConConstants.ResponseCharacteristicOperationNotSupported)
+                }
                 DirConMessage(
                     identifier = message.identifier,
                     sequenceNumber = message.sequenceNumber,
@@ -225,9 +241,22 @@ class DirConServer(
     private inner class ClientSession(private val socket: Socket) {
         val id = "dircon:${UUID.randomUUID()}"
         private val subscriptions = Collections.synchronizedSet(mutableSetOf<UUID>())
+        // Keep replies and unsolicited frames in order. The shared sensor publisher can be
+        // holding the BLE monitor, so it must never wait for TCP send buffer space.
+        private val outbound = Channel<ByteArray>(capacity = 64)
+        private val closed = AtomicBoolean()
 
-        fun run() {
+        suspend fun run() = coroutineScope {
             Timber.i("DIRCON client connected from ${socket.remoteSocketAddress}")
+            launch {
+                try {
+                    val output = socket.getOutputStream()
+                    for (frame in outbound) output.write(frame)
+                } catch (error: IOException) {
+                    if (!closed.get()) Timber.d(error, "DIRCON client write failed")
+                    close()
+                }
+            }
             try {
                 val input = socket.getInputStream()
                 val readBuffer = ByteArray(512)
@@ -239,15 +268,12 @@ class DirConServer(
                     pending += readBuffer.copyOf(read)
 
                     var offset = 0
-                    while (offset < pending.size) {
-                        val decoded = runCatching {
-                            DirConCodec.decode(pending, offset, pending.size - offset)
-                        }.getOrElse { error ->
-                            Timber.w(error, "Invalid DIRCON frame")
-                            null
-                        } ?: break
+                    while (offset < pending.size && !socket.isClosed) {
+                        // Only incomplete frames can be retried. A malformed frame throws and
+                        // ends this session instead of retaining every subsequent TCP read.
+                        val decoded = DirConCodec.decode(pending, offset, pending.size - offset) ?: break
 
-                        val response = handle(decoded.message, this)
+                        val response = handle(decoded.message, this@ClientSession)
                         write(DirConCodec.encode(response))
                         offset += decoded.bytesConsumed
                     }
@@ -260,8 +286,6 @@ class DirConServer(
             } catch (error: Exception) {
                 Timber.e(error, "DIRCON client failed")
             } finally {
-                clients.remove(this)
-                publishClientCount()
                 close()
             }
         }
@@ -277,17 +301,19 @@ class DirConServer(
         fun isSubscribed(uuid: UUID): Boolean = subscriptions.contains(uuid)
 
         fun write(bytes: ByteArray) {
-            runCatching {
-                synchronized(socket) {
-                    socket.getOutputStream().write(bytes)
-                    socket.getOutputStream().flush()
-                }
-            }.onFailure { Timber.d(it, "Failed to write DIRCON frame") }
+            // A stalled client must reconnect and reclaim control. Never silently drop a command.
+            if (outbound.trySend(bytes).isFailure) close()
         }
 
         fun close() {
-            bridge.disconnected(id)
+            if (!closed.compareAndSet(false, true)) return
+            synchronized(clients) {
+                clients.remove(this)
+                publishClientCount()
+            }
+            outbound.cancel()
             runCatching { socket.close() }
+            bridge.disconnected(id)
         }
     }
 }
@@ -309,6 +335,5 @@ internal fun List<String>.toDirConMdnsServiceUuidList(): List<String> {
         "180d", // Heart Rate
         "1826"  // Fitness Machine Service
     )
-    val hasTrainerService = available.any { it in setOf("1816", "1818", "1826") }
-    return if (hasTrainerService) preferred else emptyList()
+    return preferred.filter { it in available }
 }

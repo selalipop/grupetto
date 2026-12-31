@@ -17,6 +17,7 @@ import com.spop.poverlay.BuildConfig
 import com.spop.poverlay.GrupettoApplication
 import com.spop.poverlay.dircon.DirConGattBridge
 import com.spop.poverlay.dircon.DirConServer
+import com.spop.poverlay.dircon.DirConStatus
 import com.spop.poverlay.dircon.toDirConService
 import com.spop.poverlay.sensor.heartrate.HeartRateManager
 import com.spop.poverlay.sensor.interfaces.SensorInterface
@@ -150,6 +151,9 @@ class BleServer(
 
     private var gattServer: BluetoothGattServer? = null
     private var advertiser: BluetoothLeAdvertiser? = null
+    // One set of model-specific characteristics and one sensor job serve both transports.
+    // Only the subset in registeredServices has completed Android's asynchronous GATT setup.
+    private val modelServices = mutableListOf<BaseBleService>()
     private val registeredServices = mutableListOf<BaseBleService>()
     // Keep one transport owner across BLE-only/DirCon-only transitions. Notifications and
     // accepted clients must always refer to the same server, including after a failed bind.
@@ -195,8 +199,6 @@ class BleServer(
             mutableTransportStatus.value = next
         }
     }
-    private var dirConTransportEnabled = true
-    private var isDirConOnlyStarted = false
     private val servicesToRegister = LinkedList<BaseBleService>()
     private var currentlyRegisteringService: BaseBleService? = null
     private var serviceAddTimeoutJob: Job? = null
@@ -557,43 +559,68 @@ class BleServer(
         if (throwable == null) Timber.e(message) else Timber.e(throwable, message)
     }
 
-    //ADD OR EDIT SERVICES HERE
+    private fun ensurePublisher() {
+        if (modelServices.isEmpty()) modelServices.addAll(baseServices())
+        if (sensorDataJob?.isActive != true) startSensorDataUpdates()
+    }
+
     private fun setupServices() {
-        servicesToRegister.addAll(baseServices())
+        ensurePublisher()
+        servicesToRegister.addAll(modelServices)
+        // Companion watch input is a private BLE service, never a network endpoint.
+        servicesToRegister.add(HeartRateInputService(this))
         registerNextService()
     }
 
     private val dirConBridge = object : DirConGattBridge {
-        override fun services() = advertisedServices().map { it.service.toDirConService() }
-
-        override fun readCharacteristic(uuid: UUID): ByteArray? = synchronized(this@BleServer) {
-            val characteristic = findDirConCharacteristic(uuid) ?: return@synchronized null
-            characteristicValue(characteristic)
+        override fun services() = synchronized(this@BleServer) {
+            val trainer = sensorInterface.supportsTrainerTargets
+            modelServices.map { service ->
+                val profile = service.service.toDirConService()
+                // Some clients (including OpenRadlr) infer control from the presence of 2AD9.
+                // BLE retains its existing no-motor Start/Stop compatibility procedures.
+                if (trainer || profile.uuid != FitnessMachineConstants.ServiceUUID) profile
+                else profile.copy(characteristics = profile.characteristics.filterNot { it.uuid.isTrainerTarget() })
+            }
         }
 
-        override fun writeCharacteristic(uuid: UUID, value: ByteArray): Boolean = synchronized(this@BleServer) {
-            // Control writes require a session identity; the session-aware overload handles them.
-            if (uuid == FitnessMachineConstants.ControlPointUUID) return@synchronized false
-            val characteristic = findDirConCharacteristic(uuid) ?: return@synchronized false
-            val writable = characteristic.properties and
-                (BluetoothGattCharacteristic.PROPERTY_WRITE or
-                    BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
-            if (!writable) return@synchronized false
+        private fun UUID.isTrainerTarget() = this == FitnessMachineConstants.ControlPointUUID ||
+            this == FitnessMachineConstants.SupportedPowerRangeUUID || this == FitnessMachineConstants.MachineStatusUUID
 
-            @Suppress("DEPRECATION")
-            characteristic.value = value
+        override fun readCharacteristic(uuid: UUID): ByteArray? = synchronized(this@BleServer) {
+            // Control replies belong to the requesting session, including when BLE owns control.
+            if (uuid == FitnessMachineConstants.ControlPointUUID) return@synchronized null
+            if (uuid == HeartRateConstants.MeasurementUUID && HeartRateManager.heartRate.value == null) return@synchronized null
+            val characteristic = findDirConCharacteristic(uuid) ?: return@synchronized null
+            if (!sensorInterface.supportsTrainerTargets) {
+                when {
+                    uuid.isTrainerTarget() -> return@synchronized null
+                    uuid == FitnessMachineConstants.FeatureUUID ->
+                        return@synchronized characteristicValue(characteristic).copyOf().apply { fill(0, 4, 8) }
+                    uuid == FitnessMachineConstants.SupportedResistanceRangeUUID ->
+                        return@synchronized FitnessMachineData.supportedResistanceRange()
+                }
+            }
+            characteristicValue(characteristic).copyOf()
+        }
+
+        // FTMS is the only writable network characteristic and requires a session identity.
+        override fun writeCharacteristic(uuid: UUID, value: ByteArray) = false
+
+        override fun writeCharacteristic(client: String, uuid: UUID, value: ByteArray): Boolean = synchronized(this@BleServer) {
+            // Recheck after acquiring this monitor. Stop may have retired the session mid-frame.
+            if (uuid != FitnessMachineConstants.ControlPointUUID || !sensorInterface.supportsTrainerTargets ||
+                !dirConServer.hasClient(client)) return false
+            val service = modelServices.filterIsInstance<FitnessMachineService>().firstOrNull() ?: return false
+            val response = service.handleControl(client, value)
+            dirConServer.notifyCharacteristicChanged(uuid, response, client)
             true
         }
 
-        override fun writeCharacteristic(client: String, uuid: UUID, value: ByteArray): Boolean {
-            if (uuid != FitnessMachineConstants.ControlPointUUID) return writeCharacteristic(uuid, value)
-            val service = advertisedServices().filterIsInstance<FitnessMachineService>().firstOrNull() ?: return false
-            val response = service.handleControl(client, value)
-            if (dirConDelegate.isInitialized()) dirConServer.notifyCharacteristicChanged(uuid, response, client)
-            return true
+        override fun disconnected(client: String) {
+            // Serialize release with a command already past the session check.
+            synchronized(this@BleServer) { sensorInterface.bikeControl?.disconnect(client) }
         }
-
-        override fun disconnected(client: String) { sensorInterface.bikeControl?.disconnect(client) }
     }
 
     private fun baseServices(): List<BaseBleService> {
@@ -608,7 +635,6 @@ class BleServer(
             // database when a heart-rate sensor connects can race Android's asynchronous
             // service deletion, particularly on Android 11 vendor Bluetooth stacks.
             add(HeartRateService(this@BleServer))
-            add(HeartRateInputService(this@BleServer))
         }
     }
 
@@ -786,9 +812,6 @@ class BleServer(
                 publishTransportStatus(unavailable = true)
                 return
             }
-            if (isDirConOnlyStarted) {
-                stopDirConOnly()
-            }
             gattServer = server
             isServerStarted = true
             publishTransportStatus()
@@ -822,10 +845,10 @@ class BleServer(
             
         } catch (e: SecurityException) {
             Timber.e(e, "Failed to open GATT server due to missing Bluetooth permission")
-            stop() // Clean up partial initialization
+            stopBle()
         } catch (e: Exception) {
             Timber.e(e, "Failed to start BLE server")
-            stop() // Clean up partial initialization
+            stopBle()
         }
     }
 
@@ -836,8 +859,6 @@ class BleServer(
             serviceAddTimeoutJob?.cancel()
             serviceAddTimeoutJob = null
             startAdvertising()
-            startDirCon()
-            startSensorDataUpdates()
         } else {
             currentlyRegisteringService = servicesToRegister.pop()
             try {
@@ -869,9 +890,14 @@ class BleServer(
 
     @Synchronized
     fun stop() {
+        stopBle()
+        stopDirCon()
+        stopPublisher()
+    }
+
+    private fun stopBle() {
         sensorInterface.bikeControl?.disconnectTransport("ble:")
         isServerStarted = false
-        isDirConOnlyStarted = false
         gattServerGeneration++
         clearNotificationState()
         advertisingRestartJob?.cancel()
@@ -889,9 +915,7 @@ class BleServer(
         closeGattServer(serverToClose)
 
         stopWatchdog()
-        stopSensorDataUpdates()
         stopHeartRateServiceWatcher()
-        stopDirCon()
         stopAdvertising()
             
         // Unregister Bluetooth state change receiver
@@ -924,7 +948,13 @@ class BleServer(
         isAdvertising = false
         lastAdvertisingStartTime = 0L
         lastAdvertisingFailureCode = null
-            
+    }
+
+    private fun stopPublisher() {
+        sensorDataJob?.cancel()
+        sensorDataJob = null
+        modelServices.clear()
+
         // Reset smoothing and CSC state so a restart begins fresh
         smoothedCadence = null
         smoothedSpeedMph = null
@@ -954,101 +984,38 @@ class BleServer(
     }
 
     val hasActiveTransport: Boolean
-        get() = synchronized(this) { isServerStarted || isDirConOnlyStarted }
+        get() = synchronized(this) {
+            isServerStarted || (dirConDelegate.isInitialized() && when (dirConStatus.value) {
+                DirConStatus.Starting, DirConStatus.Listening -> true
+                else -> false
+            })
+        }
 
     @Synchronized
     fun syncTransports(bleEnabled: Boolean, dirConEnabled: Boolean) {
-        if (bleEnabled) {
-            if (isServerStarted) {
-                setDirConTransportEnabled(dirConEnabled)
-            } else {
-                this.dirConTransportEnabled = dirConEnabled
-                start()
-                if (!isServerStarted && dirConEnabled) {
-                    startDirConOnly()
-                }
-            }
-        } else {
-            if (isServerStarted) {
-                stop()
-            }
-            setDirConTransportEnabled(dirConEnabled)
-        }
-    }
-
-    @Synchronized
-    fun setDirConTransportEnabled(enabled: Boolean) {
-        dirConTransportEnabled = enabled
-        if (enabled) {
-            if (isServerStarted) {
-                startDirCon()
-            } else {
-                startDirConOnly()
-            }
-        } else if (isDirConOnlyStarted) {
-            stopDirConOnly()
-        } else {
-            stopDirCon()
-        }
-    }
-
-    @Synchronized
-    fun startDirConOnly() {
         if (sensorInterface.diagnosticsOnly) return
-        if (!dirConTransportEnabled || isServerStarted) {
-            return
-        }
-        if (isDirConOnlyStarted) {
-            // Retry listener if a previous bind failed; no-op while already listening.
+        // A local trainer connection must work even if Bluetooth never finishes registering,
+        // registers only some characteristics, or is switched off during a ride.
+        if (dirConEnabled) {
+            ensurePublisher()
             startDirCon()
-            return
-        }
-
-        heartRateServiceEnabled = HeartRateManager.connectedDevice.value != null
-        registeredServices.clear()
-        registeredServices.addAll(baseServices())
-        startDirCon()
-        startSensorDataUpdates()
-        startHeartRateServiceWatcher()
-        isDirConOnlyStarted = true
-        Timber.i("DIRCON-only transport started")
-    }
-
-    @Synchronized
-    fun stopDirConOnly() {
-        if (!isDirConOnlyStarted) {
+        } else {
             stopDirCon()
-            return
         }
-
-        stopDirCon()
-        stopSensorDataUpdates()
-        stopHeartRateServiceWatcher()
-        registeredServices.clear()
-        isDirConOnlyStarted = false
-        heartRateServiceEnabled = false
-        Timber.i("DIRCON-only transport stopped")
+        if (bleEnabled) {
+            if (!isServerStarted) start()
+        } else if (isServerStarted) {
+            stopBle()
+        }
+        if (!isServerStarted && !dirConEnabled) stopPublisher()
     }
 
     private fun startHeartRateServiceWatcher() {
         heartRateServiceWatcherJob?.cancel()
         heartRateServiceWatcherJob = launch {
-            HeartRateManager.connectedDevice
-                .collect { connectedDevice ->
-                    val shouldEnable = connectedDevice != null
-                    if (shouldEnable == heartRateServiceEnabled) {
-                        return@collect
-                    }
-                    if (isServerStarted) {
-                        updateHeartRateServiceRegistration(shouldEnable)
-                    } else if (isDirConOnlyStarted) {
-                        synchronized(this@BleServer) {
-                            if (isDirConOnlyStarted) {
-                                heartRateServiceEnabled = shouldEnable
-                            }
-                        }
-                    }
-                }
+            HeartRateManager.connectedDevice.collect { device ->
+                updateHeartRateServiceRegistration(device != null)
+            }
         }
     }
 
@@ -1059,7 +1026,7 @@ class BleServer(
 
     @Synchronized
     private fun updateHeartRateServiceRegistration(enable: Boolean) {
-        if (!isServerStarted || gattServer == null) return
+        if (!isServerStarted || heartRateServiceEnabled == enable) return
 
         heartRateServiceEnabled = enable
         Timber.i("Heart rate BLE service ${if (enable) "enabled" else "disabled"}")
@@ -1072,18 +1039,12 @@ class BleServer(
         // The heart-rate GATT service is registered up front. Only its discoverability is
         // changed here, so connecting/disconnecting a sensor never mutates the live GATT
         // database or races the platform's asynchronous service cleanup.
-        stopDirCon()
         stopAdvertising()
         startAdvertising()
-        startDirCon()
     }
 
     @Synchronized
     private fun startDirCon() {
-        if (!dirConTransportEnabled || registeredServices.isEmpty()) {
-            return
-        }
-
         dirConServer.start()
     }
 
@@ -1375,7 +1336,6 @@ class BleServer(
             // Stop current advertising
             stopAdvertising()
             clearNotificationState()
-            stopSensorDataUpdates()
             
             // Close and reopen GATT server
             val serverToClose = gattServer
@@ -1412,9 +1372,7 @@ class BleServer(
             
             // Re-register all services
             registeredServices.clear()
-            servicesToRegister.addAll(baseServices())
-            
-            registerNextService()
+            setupServices()
             
         } catch (e: SecurityException) {
             Timber.e(e, "Missing bluetooth permissions during restart")
@@ -1546,20 +1504,17 @@ class BleServer(
 
     @Synchronized
     override fun onServiceAdded(status: Int, service: BluetoothGattService) {
-        serviceAddTimeoutJob?.cancel()
-        serviceAddTimeoutJob = null
-        if (currentlyRegisteringService?.service?.uuid != service.uuid) {
-            Timber.e(
-                    "Mismatched service added callback! Expected ${currentlyRegisteringService?.service?.uuid}, got ${service.uuid}"
-            )
-            servicesToRegister.clear()
-            currentlyRegisteringService = null
+        val addedService = currentlyRegisteringService
+        if (addedService == null || addedService.service.uuid != service.uuid) {
+            // A timed-out request can complete while the next service is being registered.
+            Timber.w("Ignoring late GATT service callback for ${service.uuid}")
             return
         }
+        serviceAddTimeoutJob?.cancel()
+        serviceAddTimeoutJob = null
 
         if (status == BluetoothGatt.GATT_SUCCESS) {
             Timber.d("Service added ${service.uuid}")
-            val addedService = currentlyRegisteringService!!
             if (addedService is HeartRateInputService) {
                 addedService.syncRideLifecyclePayload()
             }
@@ -1631,7 +1586,7 @@ class BleServer(
     }
 
     private fun findDirConCharacteristic(uuid: UUID): BluetoothGattCharacteristic? {
-        return advertisedServices()
+        return modelServices
             .asSequence()
             .flatMap { it.service.characteristics.asSequence() }
             .firstOrNull { it.uuid == uuid }
@@ -1788,7 +1743,7 @@ class BleServer(
                     control.state.collect { state ->
                         synchronized(this@BleServer) {
                             if (!isActive) return@collect
-                            registeredServices.filterIsInstance<FitnessMachineService>()
+                            modelServices.filterIsInstance<FitnessMachineService>()
                                 .forEach { it.onControlStateChanged(state) }
                         }
                     }
@@ -1876,7 +1831,7 @@ class BleServer(
                     // CSC estimates use elapsed time once per tick, including a short held interval.
                     updateWheelAndCrankRev(metrics.speedMph * 1.60934f, metrics.cadence)
                     synchronized(this@BleServer) {
-                        if (isActive) registeredServices.forEach {
+                        if (isActive) modelServices.forEach {
                             it.onSensorDataUpdated(metrics.cadence, metrics.power, metrics.speedMph,
                                 metrics.resistance, metrics.incline)
                         }
@@ -1884,10 +1839,6 @@ class BleServer(
                 }
             }
         }
-    }
-
-    private fun stopSensorDataUpdates() {
-        sensorDataJob?.cancel()
     }
 
     // --- Robust filtering and smoothing helpers ---

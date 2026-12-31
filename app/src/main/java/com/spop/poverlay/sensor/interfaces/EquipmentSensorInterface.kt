@@ -197,6 +197,11 @@ internal class EquipmentSensorInterface(
         (machine == Machine.PLUS || native == SensorSelection.BikePlus))
         configuredBikeControl(context) { writer?.invoke(it) == true } else null
 
+    // An unidentified G700 may select read-only V1 or MetricsService after probing Bike+.
+    // A confirmed Titan can advertise before the first reading. Control still requires fresh data.
+    override val supportsTrainerTargets: Boolean
+        get() = bikeControl?.supported == true && (!probeV1 || writer != null)
+
     // A G700 can try the native Bike+ interface on an unidentified board. Only the
     // Titan platform or its USB controller qualifies that shared trainer for FE-C.
     internal val antPlusTrainer get() = bikeControl?.takeIf { machine == Machine.PLUS }
