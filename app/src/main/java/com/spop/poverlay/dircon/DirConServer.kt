@@ -216,9 +216,11 @@ class DirConServer(
                     return errorResponse(message, DirConConstants.ResponseCharacteristicOperationNotSupported)
                 }
 
-                when (message.data.singleOrNull()?.toInt()) {
-                    0 -> session.unsubscribe(characteristicUuid)
-                    1 -> session.subscribe(characteristicUuid)
+                val flags = message.data
+                when {
+                    flags.size == 1 && flags[0].toInt() == 0 -> session.unsubscribe(characteristicUuid)
+                    // ROUVY sends 01 01 in place of the standard 01 enable byte.
+                    flags.size in 1..2 && flags.all { it.toInt() == 1 } -> session.subscribe(characteristicUuid)
                     else -> return errorResponse(message, DirConConstants.ResponseCharacteristicOperationNotSupported)
                 }
                 DirConMessage(

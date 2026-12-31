@@ -72,13 +72,13 @@ class DirConLifecycleTest {
         val size = ((header[4].toInt() and 255) shl 8) or (header[5].toInt() and 255)
         return DirConCodec.decode(header+bytes(size))!!.message
     }
-    private fun subscribe(client: Socket, enabled: Boolean = true) {
+    private fun subscribe(client: Socket, flags: ByteArray = byteArrayOf(1)) {
         // Same wire format as the independent field probe; no write/control request is sent.
         val uuidBytes = java.nio.ByteBuffer.allocate(16).putLong(measurement.mostSignificantBits)
             .putLong(measurement.leastSignificantBits).array()
-        client.getOutputStream().write(byteArrayOf(1,5,10,0,0,17)+uuidBytes+byteArrayOf(if (enabled) 1 else 0))
-        val ack = read(client)
-        assertEquals(5,ack.identifier); assertEquals(10,ack.sequenceNumber); assertEquals(0,ack.responseCode)
+        val length = (uuidBytes.size + flags.size).toByte()
+        client.getOutputStream().write(byteArrayOf(1, 5, 7, 0, 0, length) + uuidBytes + flags)
+        assertEquals(DirConMessage(identifier = 5, sequenceNumber = 7, uuid = measurement), read(client))
     }
     @Test fun controlPointIndicationsAreDirConNotifications() {
         val controlPoint = mockk<BluetoothGattCharacteristic>(relaxed = true)
@@ -112,7 +112,7 @@ class DirConLifecycleTest {
             assertArrayEquals(payload, read(client).data)
         }
     }
-    @Test fun notificationRequestsRequireANotifiableCharacteristicAndOneBoolean() {
+    @Test fun notificationRequestsRequireANotifiableCharacteristicAndValidFlag() {
         val server = server()
         server.start()
         connect(server).use { client ->
@@ -124,10 +124,31 @@ class DirConLifecycleTest {
             }
             assertEquals(4, request(UUID.randomUUID(), byteArrayOf(1)))
             assertEquals(5, request(feature, byteArrayOf(1)))
+            assertEquals(5, request(feature, byteArrayOf(1, 1)))
             assertEquals(5, request(measurement, byteArrayOf()))
             assertEquals(5, request(measurement, byteArrayOf(2)))
             assertEquals(5, request(measurement, byteArrayOf(1, 0)))
+            assertEquals(5, request(measurement, byteArrayOf(0, 1)))
+            assertEquals(5, request(measurement, byteArrayOf(1, 1, 1)))
             server.notifyCharacteristicChanged(measurement, payload)
+            subscribe(client)
+        }
+    }
+    @Test fun rouvyPowerSubscriptionReceivesMeasurementsUntilDisabled() {
+        val server = server()
+        server.start()
+        connect(server).use { client ->
+            // ROUVY sends two enable bytes after the Cycling Power Measurement UUID.
+            subscribe(client, byteArrayOf(1, 1))
+            server.notifyCharacteristicChanged(measurement, payload)
+            val notification = read(client)
+            assertEquals(6, notification.identifier)
+            assertEquals(measurement, notification.uuid)
+            assertArrayEquals(payload, notification.data)
+
+            subscribe(client, byteArrayOf(0))
+            server.notifyCharacteristicChanged(measurement, payload)
+            // The next frame must be this acknowledgement, with no intervening data.
             subscribe(client)
         }
     }
@@ -159,7 +180,7 @@ class DirConLifecycleTest {
     @Test fun probeSubscriptionReceivesNotificationsAndUnsubscribeIsClientLocal() {
         val server = server(); server.start()
         connect(server).use { first -> connect(server).use { second ->
-            subscribe(first); subscribe(second); subscribe(first,false)
+            subscribe(first); subscribe(second); subscribe(first, byteArrayOf(0))
             server.notifyCharacteristicChanged(measurement,payload)
             val notification = read(second)
             assertEquals(6,notification.identifier); assertEquals(measurement,notification.uuid)
