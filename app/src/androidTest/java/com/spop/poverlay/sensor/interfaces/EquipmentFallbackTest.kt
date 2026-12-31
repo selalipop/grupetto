@@ -1073,6 +1073,7 @@ class EquipmentFallbackTest {
                 equipment = if (native) fixture.sharedTablet(owner, "G700", " TITAN ", null)
                     else fixture.sharedTablet(owner, "PLTN-ATR01", " ", Machine.usb(0x317e, 0xa005))
                 val trainer = checkNotNull(equipment.antPlusTrainer)
+                assertTrue(equipment.supportsTrainerTargets)
                 assertSame(equipment.bikeControl, trainer)
                 assertTrue(AntPlusServer(fixture, equipment, emptyFlow(), trainer).supportsFitnessEquipment)
                 channel = FitnessEquipment(trainer, ByteArray(8), ByteArray(8))
@@ -1190,6 +1191,7 @@ class EquipmentFallbackTest {
     }
 
     private fun assertReadOnly(sensor: EquipmentSensorInterface, protocol: BikeProtocol) {
+        assertFalse(sensor.supportsTrainerTargets)
         val status = sensor.status.value
         assertTrue(status.connected)
         assertEquals(protocol, status.profile?.protocol)

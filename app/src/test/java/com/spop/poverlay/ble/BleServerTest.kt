@@ -427,7 +427,7 @@ class BleServerTest {
             packets.trySend(FitnessMachineData.encode(arg(0), arg(1), arg(2), arg(3)))
             Unit
         }
-        BleServer::class.java.getDeclaredField("registeredServices").apply {
+        BleServer::class.java.getDeclaredField("modelServices").apply {
             isAccessible = true
             @Suppress("UNCHECKED_CAST")
             (get(bleServer) as MutableList<BaseBleService>).add(service)
@@ -442,52 +442,40 @@ class BleServerTest {
     }
 
     @Test
-    fun `syncTransports preserves active DirCon-only session when BLE remains disabled`() {
-        val dirConOnlyField = BleServer::class.java.getDeclaredField("isDirConOnlyStarted").apply {
-            isAccessible = true
-        }
-        val dirConDelegateField = BleServer::class.java.getDeclaredField("dirConDelegate").apply {
-            isAccessible = true
-        }
-        BleServer::class.java.getDeclaredField("registeredServices").apply {
-            isAccessible = true
-            @Suppress("UNCHECKED_CAST")
-            (get(bleServer) as MutableList<BaseBleService>).add(mockk(relaxed = true))
-        }
-        val mockDirCon = mockk<com.spop.poverlay.dircon.DirConServer>(relaxed = true)
-        dirConDelegateField.set(bleServer, lazyOf(mockDirCon))
-        dirConOnlyField.setBoolean(bleServer, true)
-
-        bleServer.syncTransports(bleEnabled = false, dirConEnabled = true)
-
-        verify(exactly = 0) { mockDirCon.stop() }
-        org.junit.Assert.assertTrue(dirConOnlyField.getBoolean(bleServer))
-        verify(exactly = 0) { sensorInterface.bikeControl?.disconnectTransport(any()) }
-    }
-
-    @Test
-    fun `syncTransports preserves DirCon-only session when BLE enabled but adapter unavailable`() {
+    fun `DirCon retains one publisher when BLE stays off or the adapter is unavailable`() {
         every { bluetoothManager.adapter } returns null
-        val dirConOnlyField = BleServer::class.java.getDeclaredField("isDirConOnlyStarted").apply {
+        every { sensorInterface.speed } returns flowOf(0f)
+        val control = mockk<com.spop.poverlay.control.BikeControl>(relaxed = true)
+        every { sensorInterface.bikeControl } returns control
+        val tcp = mockk<com.spop.poverlay.dircon.DirConServer>(relaxed = true)
+        every { tcp.status } returns MutableStateFlow(com.spop.poverlay.dircon.DirConStatus.Listening)
+        BleServer::class.java.getDeclaredField("dirConDelegate").apply {
             isAccessible = true
+            set(bleServer, lazyOf(tcp))
         }
-        val dirConDelegateField = BleServer::class.java.getDeclaredField("dirConDelegate").apply {
-            isAccessible = true
-        }
-        BleServer::class.java.getDeclaredField("registeredServices").apply {
+        val job = BleServer::class.java.getDeclaredField("sensorDataJob").apply { isAccessible = true }
+        BleServer::class.java.getDeclaredField("modelServices").apply {
             isAccessible = true
             @Suppress("UNCHECKED_CAST")
             (get(bleServer) as MutableList<BaseBleService>).add(mockk(relaxed = true))
         }
-        val mockDirCon = mockk<com.spop.poverlay.dircon.DirConServer>(relaxed = true)
-        dirConDelegateField.set(bleServer, lazyOf(mockDirCon))
-        dirConOnlyField.setBoolean(bleServer, true)
-
-        bleServer.syncTransports(bleEnabled = true, dirConEnabled = true)
-
-        verify(exactly = 0) { mockDirCon.stop() }
-        verify(atLeast = 1) { mockDirCon.start() }
-        org.junit.Assert.assertTrue(dirConOnlyField.getBoolean(bleServer))
+        try {
+            bleServer.syncTransports(bleEnabled = false, dirConEnabled = true)
+            val publisher = job.get(bleServer) as kotlinx.coroutines.Job
+            for (ble in listOf(false, true, false)) {
+                bleServer.syncTransports(bleEnabled = ble, dirConEnabled = true)
+                assertTrue(bleServer.hasActiveTransport)
+                assertTrue(publisher === job.get(bleServer) && publisher.isActive)
+            }
+            verify(exactly = 0) { tcp.stop() }
+            verify(atLeast = 1) { tcp.start() }
+            verify(exactly = 0) { control.disconnectTransport(any()) }
+            bleServer.syncTransports(bleEnabled = false, dirConEnabled = false)
+            verify(exactly = 1) { tcp.stop() }
+            assertTrue(publisher.isCancelled)
+        } finally {
+            bleServer.coroutineContext.cancel()
+        }
     }
 
     @Test
@@ -809,26 +797,33 @@ class BleServerTest {
 
         val ftmsChar = mockk<android.bluetooth.BluetoothGattCharacteristic>(relaxed = true)
         every { ftmsChar.uuid } returns FitnessMachineConstants.FeatureUUID
-        every { ftmsChar.value } returns byteArrayOf(0x02, 0x00)
+        every { ftmsChar.value } returns byteArrayOf(0x02, 0, 0, 0, 12, 32, 0, 0)
         val ftmsSvc = mockk<BaseBleService>(relaxed = true)
         every { ftmsSvc.service.uuid } returns FitnessMachineConstants.ServiceUUID
         every { ftmsSvc.service.characteristics } returns listOf(ftmsChar)
 
+        // Android registered the watch service, but FTMS is still waiting for its callback.
         BleServer::class.java.getDeclaredField("registeredServices").apply {
             isAccessible = true
             @Suppress("UNCHECKED_CAST")
-            val list = get(bleServer) as MutableList<BaseBleService>
-            list.add(hiddenSvc)
-            list.add(ftmsSvc)
+            (get(bleServer) as MutableList<BaseBleService>).add(hiddenSvc)
+        }
+        BleServer::class.java.getDeclaredField("modelServices").apply {
+            isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            (get(bleServer) as MutableList<BaseBleService>).add(ftmsSvc)
         }
 
         val bridge = BleServer::class.java.getDeclaredField("dirConBridge").apply {
             isAccessible = true
         }.get(bleServer) as com.spop.poverlay.dircon.DirConGattBridge
 
+        assertEquals(listOf(FitnessMachineConstants.ServiceUUID), bridge.services().map { it.uuid })
         org.junit.Assert.assertNull(bridge.readCharacteristic(HeartRateInputConstants.RideLifecycleUUID))
         org.junit.Assert.assertFalse(bridge.writeCharacteristic(HeartRateInputConstants.RideLifecycleUUID, byteArrayOf(1)))
-        org.junit.Assert.assertArrayEquals(byteArrayOf(0x02, 0x00), bridge.readCharacteristic(FitnessMachineConstants.FeatureUUID))
+        assertArrayEquals(byteArrayOf(0x02, 0, 0, 0, 0, 0, 0, 0), bridge.readCharacteristic(FitnessMachineConstants.FeatureUUID))
+        every { sensorInterface.supportsTrainerTargets } returns true
+        assertArrayEquals(byteArrayOf(0x02, 0, 0, 0, 12, 32, 0, 0), bridge.readCharacteristic(FitnessMachineConstants.FeatureUUID))
     }
 
     @Suppress("DEPRECATION")

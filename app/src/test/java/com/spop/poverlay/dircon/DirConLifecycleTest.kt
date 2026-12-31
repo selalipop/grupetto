@@ -2,9 +2,10 @@ package com.spop.poverlay.dircon
 
 import android.content.Context
 import android.net.nsd.NsdManager
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothManager
 import com.spop.poverlay.ble.BleServer
-import com.spop.poverlay.ble.BaseBleService
 import com.spop.poverlay.sensor.interfaces.SensorInterface
 import io.mockk.*
 import kotlinx.coroutines.cancel
@@ -23,6 +24,7 @@ class DirConLifecycleTest {
     private lateinit var context: Context
     private val servers = mutableListOf<DirConServer>()
     private val measurement = UUID.fromString("00002a63-0000-1000-8000-00805f9b34fb")
+    private val feature = UUID.fromString("00002a65-0000-1000-8000-00805f9b34fb")
     private val service = UUID.fromString("00001818-0000-1000-8000-00805f9b34fb")
     private val payload = byteArrayOf(0x30,0,100,0,0,0,0,0,0,0,0,0,0,0)
     @Before fun setup() {
@@ -37,11 +39,15 @@ class DirConLifecycleTest {
         servers.forEach { it.stop(); it.coroutineContext.cancel() }
         unmockkAll()
     }
-    private fun server(port: Int = 0): DirConServer {
+    private fun server(port: Int = 0, onDisconnected: () -> Unit = {}): DirConServer {
         val bridge = object : DirConGattBridge {
-            override fun services() = listOf(DirConService(service,listOf(DirConCharacteristic(measurement,4,payload))))
+            override fun services() = listOf(DirConService(service, listOf(
+                DirConCharacteristic(measurement, DirConConstants.PropertyNotify, payload),
+                DirConCharacteristic(feature, DirConConstants.PropertyRead, ByteArray(4))
+            )))
             override fun readCharacteristic(uuid: UUID) = payload
             override fun writeCharacteristic(uuid: UUID,value: ByteArray): Boolean = error("No control writes allowed")
+            override fun disconnected(client: String) = onDisconnected()
         }
         return DirConServer(context,bridge,{"local-fixture"},port).also { servers.add(it) }
     }
@@ -74,6 +80,82 @@ class DirConLifecycleTest {
         val ack = read(client)
         assertEquals(5,ack.identifier); assertEquals(10,ack.sequenceNumber); assertEquals(0,ack.responseCode)
     }
+    @Test fun controlPointIndicationsAreDirConNotifications() {
+        val controlPoint = mockk<BluetoothGattCharacteristic>(relaxed = true)
+        val gatt = mockk<BluetoothGattService>(relaxed = true)
+        every { gatt.characteristics } returns listOf(controlPoint)
+        val writeIndicate = BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_INDICATE
+        for (properties in listOf(writeIndicate, writeIndicate or BluetoothGattCharacteristic.PROPERTY_NOTIFY)) {
+            every { controlPoint.properties } returns properties
+            assertEquals(0x06, gatt.toDirConService().characteristics.single().properties)
+        }
+    }
+    @Test fun tcpServesLoopbackWhenAndroidHasNoDiscoveryService() {
+        unmockkConstructor(DirConMdnsAdvertiser::class)
+        every { context.getSystemService(Context.NSD_SERVICE) } returns null
+        val server = server()
+        server.start()
+        connect(server).use { client ->
+            subscribe(client)
+            server.notifyCharacteristicChanged(measurement, payload)
+            assertArrayEquals(payload, read(client).data)
+        }
+    }
+    @Test fun tcpServesLoopbackWhenRegistrationThrows() {
+        every { anyConstructed<DirConMdnsAdvertiser>().start(any(), any(), any()) } throws
+            IllegalStateException("Discovery unavailable")
+        val server = server()
+        server.start()
+        connect(server).use { client ->
+            subscribe(client)
+            server.notifyCharacteristicChanged(measurement, payload)
+            assertArrayEquals(payload, read(client).data)
+        }
+    }
+    @Test fun notificationRequestsRequireANotifiableCharacteristicAndOneBoolean() {
+        val server = server()
+        server.start()
+        connect(server).use { client ->
+            fun request(uuid: UUID, data: ByteArray): Int {
+                client.getOutputStream().write(DirConCodec.encode(DirConMessage(
+                    identifier = 5, sequenceNumber = 11, uuid = uuid, data = data
+                )))
+                return read(client).responseCode
+            }
+            assertEquals(4, request(UUID.randomUUID(), byteArrayOf(1)))
+            assertEquals(5, request(feature, byteArrayOf(1)))
+            assertEquals(5, request(measurement, byteArrayOf()))
+            assertEquals(5, request(measurement, byteArrayOf(2)))
+            assertEquals(5, request(measurement, byteArrayOf(1, 0)))
+            server.notifyCharacteristicChanged(measurement, payload)
+            subscribe(client)
+        }
+    }
+    @Test fun malformedFrameClosesOnlyItsSession() {
+        val server = server()
+        server.start()
+        connect(server).use { good ->
+            subscribe(good)
+            connect(server).use { malformed ->
+                // Complete discovery frame with an invalid, one-byte UUID list.
+                malformed.getOutputStream().write(byteArrayOf(1, 1, 10, 0, 0, 1, 0))
+                assertEquals(-1, malformed.getInputStream().read())
+            }
+            server.notifyCharacteristicChanged(measurement, payload)
+            assertArrayEquals(payload, read(good).data)
+        }
+    }
+    @Test fun noEncodingWhenNoClientSubscribedToThisMeasurement() {
+        val server = server()
+        server.start()
+        connect(server).use { client ->
+            subscribe(client)
+            mockkObject(DirConCodec)
+            server.notifyCharacteristicChanged(UUID.randomUUID(), payload)
+            server.notifyCharacteristicChanged(measurement, payload, "other-client")
+            verify(exactly = 0) { DirConCodec.encode(any()) }
+        }
+    }
     @Test fun probeSubscriptionReceivesNotificationsAndUnsubscribeIsClientLocal() {
         val server = server(); server.start()
         connect(server).use { first -> connect(server).use { second ->
@@ -86,15 +168,40 @@ class DirConLifecycleTest {
             assertThrows(SocketTimeoutException::class.java) { read(first) }
         } }
     }
+    @Test fun stalledReaderDoesNotBlockOtherRidersOrShutdown() {
+        val disconnects = java.util.concurrent.atomic.AtomicInteger()
+        val server = server { disconnects.incrementAndGet() }
+        server.start()
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            connect(server).use { stalled ->
+                stalled.receiveBufferSize = 1024
+                subscribe(stalled)
+                // Fill the TCP send buffer quickly, without waiting for hours of 1 Hz telemetry.
+                val block = ByteArray(32768)
+                pool.submit {
+                    repeat(512) { server.notifyCharacteristicChanged(measurement, block) }
+                }.get(4, TimeUnit.SECONDS)
+                assertEquals(1, disconnects.get())
+                connect(server).use { healthy ->
+                    subscribe(healthy)
+                    server.notifyCharacteristicChanged(measurement, payload)
+                    assertArrayEquals(payload, read(healthy).data)
+                    server.stop()
+                    assertEquals(0, server.clientCount.value)
+                    assertEquals(2, disconnects.get())
+                }
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
     @Test fun concurrentBleStartsAndStopStartReuseOneTransportOwner() {
         mockkConstructor(DirConServer::class)
         every { anyConstructed<DirConServer>().start() } just Runs
         every { anyConstructed<DirConServer>().stop() } just Runs
         val ble = BleServer(context,mockk<BluetoothManager>(relaxed = true),mockk<SensorInterface>(relaxed = true),
             object : com.spop.poverlay.ble.TimeProvider { override fun elapsedRealtime() = 0L })
-        val services = BleServer::class.java.getDeclaredField("registeredServices").also { it.isAccessible = true }
-        @Suppress("UNCHECKED_CAST")
-        (services.get(ble) as MutableList<BaseBleService>).add(mockk(relaxed = true))
         val start = BleServer::class.java.getDeclaredMethod("startDirCon").also { it.isAccessible = true }
         val stop = BleServer::class.java.getDeclaredMethod("stopDirCon").also { it.isAccessible = true }
         val pool = Executors.newFixedThreadPool(4)

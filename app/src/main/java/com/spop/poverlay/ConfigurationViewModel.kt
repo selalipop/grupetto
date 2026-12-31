@@ -117,7 +117,6 @@ class ConfigurationViewModel(
         app.sensorInterface.bikeControl?.stop()
         app.stopService(Intent(app, OverlayService::class.java))
         app.bleServer.stop()
-        app.bleServer.stopDirConOnly()
         app.antPlusServer.stop()
         app.powerMeterManager.stop()
         requestRestart.postValue(Unit)

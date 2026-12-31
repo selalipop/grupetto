@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
@@ -21,7 +22,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import timber.log.Timber
 
 /**
  * Foreground service that keeps outbound bike transports (BLE FTMS, DirCon, ANT+) alive when the
@@ -106,22 +106,73 @@ class OutboundTransportService : LifecycleEnabledService() {
             isEmulated: Boolean = (context.applicationContext as? GrupettoApplication)?.emulatedModel != null,
             isQuitting: Boolean = false,
         ) {
-            val appContext = context.applicationContext
-            val serviceIntent = Intent(appContext, OutboundTransportService::class.java)
             if (shouldRun(bleActive, dirConEnabled, antActive, overlayRunning, isEmulated, isQuitting)) {
-                try {
+                val appContext = context.applicationContext
+                val serviceIntent = Intent(appContext, OutboundTransportService::class.java)
+                tryForeground({ logDenial("request", it) }) {
                     ContextCompat.startForegroundService(appContext, serviceIntent)
-                } catch (e: IllegalStateException) {
-                    Timber.w(e, "Headless transport foreground service start is restricted")
-                } catch (e: SecurityException) {
-                    Timber.w(e, "Headless transport foreground service permission unavailable")
                 }
-            } else if (isRunning) {
-                appContext.stopService(serviceIntent)
+            } else {
+                stopIfRunning(context)
+            }
+        }
+
+        // Stopping a pending foreground launch before promotion can crash the process.
+        // The pending service checks the overlay and preferences in onStartCommand itself.
+        internal fun stopIfRunning(context: Context) {
+            if (isRunning) context.stopService(Intent(context, OutboundTransportService::class.java))
+        }
+
+        // Android can reject either the launch request or the later promotion in the service.
+        // ForegroundServiceStartNotAllowedException extends IllegalStateException on API 31+.
+        private inline fun tryForeground(onDenied: (RuntimeException) -> Unit, start: () -> Unit): Boolean {
+            try {
+                start()
+                return true
+            } catch (e: IllegalStateException) {
+                onDenied(e)
+            } catch (e: SecurityException) {
+                onDenied(e)
+            }
+            return false
+        }
+
+        private fun logDenial(stage: String, error: RuntimeException) {
+            // Release builds have no Timber tree. Keep the cause in logcat for device diagnostics.
+            Log.e(
+                "OutboundTransport",
+                "Foreground service $stage denied. Reopen Grupetto to retry background broadcasting.",
+                error,
+            )
+        }
+    }
+
+    internal class ForegroundNotification(
+        private val post: (String) -> Unit,
+        private val onDenied: (RuntimeException) -> Unit,
+    ) {
+        private var text: String? = null
+        private var denied = false
+
+        fun ensure(next: String): Boolean {
+            // A queued onStartCommand can still arrive after stopSelf() in onCreate.
+            if (denied) return false
+            if (next == text) return true
+            return tryForeground({
+                denied = true
+                onDenied(it)
+            }) {
+                post(next)
+                text = next
             }
         }
     }
 
+    private val foreground = ForegroundNotification(::postForegroundNotification) { error ->
+        logDenial("promotion", error)
+        // The application owns live DirCon sessions. Stop only this foreground service.
+        stopSelf()
+    }
     private var wakeLock: PowerManager.WakeLock? = null
     private var wakeLockRenewJob: Job? = null
 
@@ -133,7 +184,6 @@ class OutboundTransportService : LifecycleEnabledService() {
             stopSelf()
             return
         }
-        isRunning = true
         val notifications = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             notifications.createNotificationChannel(
@@ -142,10 +192,8 @@ class OutboundTransportService : LifecycleEnabledService() {
                 }
             )
         }
-        val state = readDesiredTransportState()
-        postForegroundNotification(
-            notificationText(state.bleActive, state.dirConEnabled, state.antActive)
-        )
+        if (!foreground.ensure(readDesiredTransportState().text)) return
+        isRunning = true
         val app = application as GrupettoApplication
         if (app.emulatedModel == null) {
             // Ensure inbound BLE HR straps and external power meters reconnect if Android
@@ -172,6 +220,8 @@ class OutboundTransportService : LifecycleEnabledService() {
             return START_NOT_STICKY
         }
 
+        if (!foreground.ensure(state.text)) return START_NOT_STICKY
+
         // Keep transports active if Android restarts this service via START_STICKY without
         // tearing down live DirCon clients when BLE is off or unavailable.
         app.bleServer.syncTransports(bleEnabled = state.bleActive, dirConEnabled = state.dirConEnabled)
@@ -183,9 +233,6 @@ class OutboundTransportService : LifecycleEnabledService() {
             return START_NOT_STICKY
         }
 
-        postForegroundNotification(
-            notificationText(state.bleActive, state.dirConEnabled, state.antActive)
-        )
         return START_STICKY
     }
 
@@ -215,7 +262,9 @@ class OutboundTransportService : LifecycleEnabledService() {
         val bleActive: Boolean,
         val dirConEnabled: Boolean,
         val antActive: Boolean,
-    )
+    ) {
+        val text get() = notificationText(bleActive, dirConEnabled, antActive)
+    }
 
     private fun readDesiredTransportState(): DesiredTransportState {
         val app = application as GrupettoApplication

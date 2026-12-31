@@ -381,6 +381,43 @@ class BleNotificationFlowTest {
     }
 
     @Test
+    fun `late GATT success cannot cancel the registration now in progress`() {
+        val next = mockk<BaseBleService>(relaxed = true)
+        every { next.service.uuid } returns CyclingPowerConstants.ServiceUUID
+        val late = mockk<BluetoothGattService>()
+        every { late.uuid } returns FitnessMachineConstants.ServiceUUID
+        val timer = Job()
+        set("currentlyRegisteringService", next)
+        set("serviceAddTimeoutJob", timer)
+
+        ble.onServiceAdded(BluetoothGatt.GATT_SUCCESS, late)
+
+        assertSame(next, get("currentlyRegisteringService"))
+        assertTrue(timer.isActive)
+        timer.cancel()
+    }
+
+    @Test
+    fun `strap changes preserve the live DirCon session and trainer ownership`() {
+        prepareAdvertising()
+        val tcp = mockk<com.spop.poverlay.dircon.DirConServer>(relaxed = true)
+        set("dirConDelegate", lazyOf(tcp))
+        invoke("updateHeartRateServiceRegistration", true)
+        invoke("updateHeartRateServiceRegistration", false)
+        verify(exactly = 0) { tcp.stop() }
+    }
+
+    @Test
+    fun `a failed GATT restart leaves the shared DirCon publisher running`() {
+        val publisher = Job()
+        set("sensorDataJob", publisher)
+        invoke("restartGattAndAdvertising", "Bluetooth returned")
+        verify { manager.openGattServer(any(), any()) }
+        assertTrue(publisher.isActive)
+        publisher.cancel()
+    }
+
+    @Test
     fun `adapter shutdown between state check and advertising start is contained`() {
         prepareAdvertising()
         every { advertiser.startAdvertising(any(), any(), any(), any()) } throws IllegalStateException("BT Adapter is not turned ON")

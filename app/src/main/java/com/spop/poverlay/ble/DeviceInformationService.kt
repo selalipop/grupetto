@@ -55,15 +55,8 @@ class DeviceInformationService(server: BleServer) : BaseBleService(server) {
                                 )
                         )
                     }
-    override fun onSensorDataUpdated(
-            cadence: Float,
-            power: Float,
-            speed: Float,
-            resistance: Float,
-            incline: Float
-    ) {
-
-        // Populate characteristic values (UTF-8 strings)
+    init {
+        // Clients can read the machine identity before the first sensor tick.
         service.getCharacteristic(DeviceInformationConstants.ManufacturerNameUUID)
                 ?.setValue("Grupetto".toByteArray(Charsets.UTF_8))
         service.getCharacteristic(DeviceInformationConstants.ModelNumberUUID)
@@ -77,4 +70,8 @@ class DeviceInformationService(server: BleServer) : BaseBleService(server) {
         service.getCharacteristic(DeviceInformationConstants.SoftwareRevisionUUID)
                 ?.setValue(BuildConfig.VERSION_NAME.toByteArray(Charsets.UTF_8))
     }
+
+    override fun onSensorDataUpdated(
+        cadence: Float, power: Float, speed: Float, resistance: Float, incline: Float
+    ) = Unit
 }

@@ -176,7 +176,6 @@ class MainActivity : ComponentActivity() {
             withContext(Dispatchers.IO) {
                 (application as GrupettoApplication).powerMeterManager.stop()
                 (application as GrupettoApplication).bleServer.stop()
-                (application as GrupettoApplication).bleServer.stopDirConOnly()
                 (application as GrupettoApplication).antPlusServer.stop()
             }
             delay(750L)

@@ -11,6 +11,8 @@ enum class DeviceType { Bike, Tread, Diagnostics }
 interface SensorInterface {
     val diagnosticsOnly: Boolean get() = false
     val bikeControl: com.spop.poverlay.control.BikeControl? get() = null
+    /** Whether the selected equipment can advertise FTMS targets, independent of sample freshness. */
+    val supportsTrainerTargets: Boolean get() = deviceType == DeviceType.Bike && bikeControl?.supported == true
     val power: Flow<Float>
     /** Display and broadcasts share selected watts; ERG has separate pedal feedback. */
     val displayPower: Flow<com.spop.poverlay.sensor.power.PowerDisplay>
